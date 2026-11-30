@@ -1,29 +1,30 @@
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Packages = ReplicatedStorage:WaitForChild("Packages")
-local DevPackages = ReplicatedStorage:WaitForChild("DevPackages")
+--!optimize 2
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+const Packages = ReplicatedStorage:WaitForChild("Packages")
+const DevPackages = ReplicatedStorage:WaitForChild("DevPackages")
 
-local JestGlobals = require(DevPackages:WaitForChild("JestGlobals"))
+const JestGlobals = require(DevPackages:WaitForChild("JestGlobals"))
 
-local describe = JestGlobals.describe
-local it = JestGlobals.it
-local expect = JestGlobals.expect
+const describe = JestGlobals.describe
+const it = JestGlobals.it
+const expect = JestGlobals.expect
 
-local Lexer = require(Packages:WaitForChild("Highlighter"):WaitForChild("lexer"))
-local Navigator = require(Packages:WaitForChild("Highlighter"):WaitForChild("lexer"):WaitForChild("navigator"))
-local Spies = require(script.Parent:WaitForChild("spies"))
+const Lexer = require(Packages:WaitForChild("Highlighter"):WaitForChild("lexer"))
+const Navigator = require(Packages:WaitForChild("Highlighter"):WaitForChild("lexer"):WaitForChild("navigator"))
+const Spies = require(script.Parent:WaitForChild("spies"))
 
 --[[
 	Finds the "@@" caret marker in a snippet, removes it, scans the remaining
 	source, and returns the kind and whitespace-trimmed text of the token that
 	covers the marked character.
 ]]
-local function tokenAt(snippet: string): (string?, string?)
-	local markerStart = string.find(snippet, "@@", 1, true)
+const function tokenAt(snippet: string): (string?, string?)
+	const markerStart = string.find(snippet, "@@", 1, true)
 	assert(markerStart, "snippet has no @@ marker")
-	local source = string.sub(snippet, 1, markerStart - 1) .. string.sub(snippet, markerStart + 2)
+	const source = string.sub(snippet, 1, markerStart - 1) .. string.sub(snippet, markerStart + 2)
 	local index = 1
 	for kind, content in Lexer.scan(source) do
-		local finish = index + #content - 1
+		const finish = index + #content - 1
 		if markerStart <= finish then
 			return kind, string.match(content, "^%s*(.-)%s*$")
 		end
@@ -35,8 +36,8 @@ end
 --[[
 	Grabs just the kind of the token that covers the "@@" marker.
 ]]
-local function kindAt(snippet: string): string?
-	local kind = tokenAt(snippet)
+const function kindAt(snippet: string): string?
+	const kind = tokenAt(snippet)
 	return kind
 end
 
@@ -45,8 +46,8 @@ end
 	by walking token lengths, so every character must be covered exactly once
 	and in order.
 ]]
-local function rebuild(source: string): string
-	local parts = {}
+const function rebuild(source: string): string
+	const parts = {}
 	for _, content in Lexer.scan(source) do
 		table.insert(parts, content)
 	end
@@ -58,7 +59,6 @@ describe("keywords, identifiers, and builtins", function()
 		expect(kindAt("@@local x = 1")).toBe("keyword")
 		expect(kindAt("while true do @@continue end")).toBe("keyword")
 		expect(kindAt("@@export type T = number")).toBe("keyword")
-		expect(kindAt("local t = @@typeof(x)")).toBe("keyword")
 		expect(kindAt("function Foo:bar() return @@self end")).toBe("keyword")
 	end)
 
@@ -80,9 +80,18 @@ describe("keywords, identifiers, and builtins", function()
 	end)
 
 	it("only counts library members indexed directly off their library", function()
-		expect(kindAt("foo.@@floor(1)")).toBe("iden")
-		expect(kindAt("a.b.@@max(1)")).toBe("iden")
-		expect(kindAt("foo.math.@@floor(1)")).toBe("iden")
+		-- These are still calls, so they take the function name color rather
+		-- than the builtin one.
+		expect(kindAt("foo.@@floor(1)")).toBe("functionName")
+		expect(kindAt("a.b.@@max(1)")).toBe("functionName")
+		expect(kindAt("foo.math.@@floor(1)")).toBe("functionName")
+		expect(kindAt("local n = foo.@@floor")).toBe("property")
+	end)
+
+	it("never reads a member name as a global builtin", function()
+		expect(kindAt("local n = obj.@@print")).toBe("property")
+		expect(kindAt("local n = obj.@@game")).toBe("property")
+		expect(kindAt("obj:@@print()")).toBe("method")
 	end)
 
 	it("recognizes library members when a concat precedes the library", function()
@@ -100,7 +109,7 @@ end)
 
 describe("numbers", function()
 	it("lexes every notation as a whole token", function()
-		local cases = {
+		const cases = {
 			"42",
 			"3.14",
 			".5",
@@ -110,7 +119,7 @@ describe("numbers", function()
 			"0b1010",
 		}
 		for _, literal in cases do
-			local kind, text = tokenAt("local n = @@" .. literal)
+			const kind, text = tokenAt("local n = @@" .. literal)
 			expect(kind).toBe("number")
 			expect(text).toBe(literal)
 		end
@@ -123,9 +132,9 @@ describe("numbers", function()
 	it("keeps malformed literals whole like Luau does", function()
 		-- Luau's lexer skips a number-like pattern greedily and reports the
 		-- whole thing as one malformed number, so highlighting matches that.
-		local cases = { "1.2.3", "3px", "1e", "0x", "12abc" }
+		const cases = { "1.2.3", "3px", "1e", "0x", "12abc" }
 		for _, literal in cases do
-			local kind, text = tokenAt("local n = @@" .. literal)
+			const kind, text = tokenAt("local n = @@" .. literal)
 			expect(kind).toBe("number")
 			expect(text).toBe(literal)
 		end
@@ -148,7 +157,7 @@ describe("quoted strings", function()
 	end)
 
 	it("lexes the empty string", function()
-		local kind, text = tokenAt('local s = @@"" .. x')
+		const kind, text = tokenAt('local s = @@"" .. x')
 		expect(kind).toBe("string")
 		expect(text).toBe('""')
 	end)
@@ -174,7 +183,7 @@ end)
 
 describe("multiline strings and comments", function()
 	it("tracks bracket levels", function()
-		local kind, text = tokenAt("local s = @@[[raw]]")
+		const kind, text = tokenAt("local s = @@[[raw]]")
 		expect(kind).toBe("string")
 		expect(text).toBe("[[raw]]")
 
@@ -247,7 +256,7 @@ describe("Luau type operators", function()
 
 	it("lexes attributes as whole keyword tokens", function()
 		-- The first @@ is the marker, leaving the attribute's @ marked.
-		local kind, text = tokenAt("@@@native\nlocal function f() end")
+		const kind, text = tokenAt("@@@native\nlocal function f() end")
 		expect(kind).toBe("keyword")
 		expect(text).toBe("@native")
 	end)
@@ -284,9 +293,100 @@ describe("type positions", function()
 
 	it("treats casts and alias statements as type contexts", function()
 		expect(kindAt("local n = x :: @@number")).toBe("type")
-		expect(kindAt("type @@Vec = { x: number }")).toBe("type")
 		expect(kindAt("type Vec = { x: @@number }")).toBe("type")
-		expect(kindAt("export type @@Id = number")).toBe("type")
+		expect(kindAt("export type Id = @@number")).toBe("type")
+	end)
+
+	it("colors the declared alias name as an identifier", function()
+		expect(kindAt("type @@Foo = number")).toBe("iden")
+		expect(kindAt("type Foo @@= number")).toBe("operator")
+		expect(kindAt("type Foo = @@number")).toBe("type")
+		expect(kindAt("type @@Vec = { x: number }")).toBe("iden")
+		expect(kindAt("export type @@Id = number")).toBe("iden")
+		expect(kindAt("type @@List<T> = { T }")).toBe("iden")
+		expect(kindAt("type List<@@T> = { T }")).toBe("iden")
+		expect(kindAt("type List<T> = { @@T }")).toBe("type")
+		expect(kindAt("do type @@Foo = number end")).toBe("iden")
+		expect(kindAt("local x: @@Foo = y")).toBe("type")
+	end)
+
+	it("reads alias statements with comments between the pieces", function()
+		expect(kindAt("type --[[note]] @@Foo = number")).toBe("iden")
+		expect(kindAt("type --[[note]] Foo = @@number")).toBe("type")
+		expect(kindAt("type Foo --[[note]] = @@number")).toBe("type")
+		expect(kindAt("type -- note\nFoo = @@number")).toBe("type")
+		expect(kindAt("type List<T> --[[note]] = { @@T }")).toBe("type")
+		expect(kindAt("type --[[unfinished @@Foo = number")).toBe("comment")
+	end)
+
+	it("colors alias generic parameters as identifiers", function()
+		expect(kindAt("type Pair<@@K, V = string> = {}")).toBe("iden")
+		expect(kindAt("type Pair<K, @@V = string> = {}")).toBe("iden")
+		expect(kindAt("type Pair<K, V = @@string> = {}")).toBe("type")
+		expect(kindAt("type M<T = Array<number>, @@U...> = () -> ()")).toBe("iden")
+		expect(kindAt("type M<T = Array<@@number>, U...> = () -> ()")).toBe("type")
+		expect(kindAt("type M<T = Map<@@K, V>> = T")).toBe("type")
+		expect(kindAt("type M<T = Map<K, @@V>> = T")).toBe("type")
+		expect(kindAt("type Pair<K, V> = { key: @@K }")).toBe("type")
+		expect(kindAt("local m: Map<@@K, V> = x")).toBe("type")
+		expect(kindAt("local m: Map<K, @@V> = x")).toBe("type")
+	end)
+
+	it("colors generic function type parameters as identifiers", function()
+		expect(kindAt("type F = <@@T>(T) -> T")).toBe("iden")
+		expect(kindAt("type F = <T>(@@T) -> T")).toBe("type")
+		expect(kindAt("type F = <T>(T) -> @@T")).toBe("type")
+		expect(kindAt("local f: <T, @@U>(a: T) -> U = g")).toBe("iden")
+		expect(kindAt("local f: <T, U>(a: T) -> @@U = g")).toBe("type")
+		expect(kindAt("type F = { map: <@@K>(K) -> K }")).toBe("iden")
+		expect(kindAt("type F = Array<<@@T>(T) -> T>")).toBe("iden")
+		expect(kindAt("type F = Array<<T>(T) -> T, @@number>")).toBe("type")
+	end)
+
+	it("colors field and parameter labels in types as identifiers", function()
+		expect(kindAt("type P = { @@key: K, value: V }")).toBe("iden")
+		expect(kindAt("type P = { key: K, @@value: V }")).toBe("iden")
+		expect(kindAt("type P = { key: @@K, value: V }")).toBe("type")
+		expect(kindAt("type Fn = (@@a: number, ...string) -> boolean")).toBe("iden")
+		expect(kindAt("type Fn = (a: @@number, ...string) -> boolean")).toBe("type")
+		expect(kindAt("local f: (@@a: number) -> () = g")).toBe("iden")
+		expect(kindAt("local t: { @@key --[[note]] : string }")).toBe("iden")
+		expect(kindAt("local t: { [@@string]: number }")).toBe("type")
+		expect(kindAt("local n = x :: @@T")).toBe("type")
+	end)
+
+	it("reads self as a plain label inside types", function()
+		expect(kindAt("type T = { f: (@@self: T) -> () }")).toBe("iden")
+		expect(kindAt("type T = { f: (self: @@T) -> () }")).toBe("type")
+		expect(kindAt("local function m(@@self, print) end")).toBe("keyword")
+		expect(kindAt("local e = @@self")).toBe("keyword")
+		expect(kindAt("local x: typeof(@@self) = y")).toBe("keyword")
+	end)
+
+	it("colors read and write property modifiers as identifiers", function()
+		expect(kindAt("type R = { @@read x: number }")).toBe("iden")
+		expect(kindAt("type R = { read @@x: number }")).toBe("iden")
+		expect(kindAt("type R = { read x: @@number }")).toBe("type")
+		expect(kindAt("type R = { a: number, @@write y: number }")).toBe("iden")
+		expect(kindAt("type R = { read x: number, write @@y: number }")).toBe("iden")
+		expect(kindAt("type R = { @@read [string]: number }")).toBe("iden")
+		expect(kindAt("type R = { read [@@string]: number }")).toBe("type")
+		expect(kindAt("type R = { @@read: number }")).toBe("iden")
+		expect(kindAt("type R = { x: @@read }")).toBe("type")
+	end)
+
+	it("colors generic type packs as identifiers", function()
+		expect(kindAt("type Packed<@@T...> = (T...) -> ()")).toBe("iden")
+		expect(kindAt("type Packed<T...> = (@@T...) -> ()")).toBe("iden")
+		expect(kindAt("type F<T...> = () -> @@T...")).toBe("iden")
+		expect(kindAt("type V = (...@@string) -> ()")).toBe("type")
+	end)
+
+	it("reads the type after a vararg as a type pack", function()
+		expect(kindAt("type Fn = (...@@string) -> ()")).toBe("type")
+		expect(kindAt("local f: (number, ...@@any) -> () = g")).toBe("type")
+		expect(kindAt("type F<T...> = () -> T...\n@@print(x)")).toBe("builtin")
+		expect(kindAt("local function f(...) @@print(...) end")).toBe("builtin")
 	end)
 
 	it("suspends type context inside typeof", function()
@@ -329,11 +429,11 @@ end)
 
 describe("value positions", function()
 	it("never types method accesses", function()
-		expect(kindAt("obj:@@method(1)")).toBe("iden")
-		expect(kindAt('obj:@@method "x"')).toBe("iden")
-		expect(kindAt("obj:@@method {}")).toBe("iden")
-		expect(kindAt("function Foo:@@bar() end")).toBe("iden")
-		expect(kindAt("local t = { x = obj:@@m() }")).toBe("iden")
+		expect(kindAt("obj:@@method(1)")).toBe("method")
+		expect(kindAt('obj:@@method "x"')).toBe("method")
+		expect(kindAt("obj:@@method {}")).toBe("method")
+		expect(kindAt("function Foo:@@bar() end")).toBe("method")
+		expect(kindAt("local t = { x = obj:@@m() }")).toBe("method")
 	end)
 
 	it("never types comparisons", function()
@@ -341,8 +441,8 @@ describe("value positions", function()
 	end)
 
 	it("never types method calls taking long bracket strings", function()
-		expect(kindAt("obj:@@method [[arg]]")).toBe("iden")
-		expect(kindAt("y = a:@@concat [=[chunk]=]")).toBe("iden")
+		expect(kindAt("obj:@@method [[arg]]")).toBe("method")
+		expect(kindAt("y = a:@@concat [=[chunk]=]")).toBe("method")
 	end)
 
 	it("returns to value context after an annotation without an initializer", function()
@@ -361,8 +461,336 @@ describe("value positions", function()
 	end)
 end)
 
+describe("literal keywords", function()
+	it("gives booleans and nil their own kinds", function()
+		expect(kindAt("local a = @@true")).toBe("bool")
+		expect(kindAt("local a = @@false")).toBe("bool")
+		expect(kindAt("local a = @@nil")).toBe("nil")
+		expect(kindAt("if x == @@nil then end")).toBe("nil")
+		expect(kindAt("while @@true do end")).toBe("bool")
+	end)
+
+	it("keeps the literal kinds inside type expressions", function()
+		expect(kindAt("local x: @@nil | number")).toBe("nil")
+		expect(kindAt("local x: nil | @@number")).toBe("type")
+		expect(kindAt("local b: @@true")).toBe("bool")
+		expect(kindAt("local x: number? = @@nil")).toBe("nil")
+	end)
+
+	it("leaves words that only start like literals alone", function()
+		expect(kindAt("local @@truthy = 1")).toBe("iden")
+		expect(kindAt("local @@nils = 1")).toBe("iden")
+	end)
+end)
+
+describe("properties", function()
+	it("colors enum items as properties", function()
+		expect(kindAt("@@Enum.KeyCode.Clear")).toBe("builtin")
+		expect(kindAt("Enum.@@KeyCode.Clear")).toBe("builtin")
+		expect(kindAt("Enum.KeyCode.@@Clear")).toBe("property")
+		expect(kindAt("print(Enum.Material.@@Plastic)")).toBe("property")
+		expect(kindAt("local k: Enum.KeyCode = Enum.KeyCode.@@Clear")).toBe("property")
+	end)
+
+	it("colors any field read after a dot, whatever its left side is", function()
+		-- Studio does not check that the item or field exists.
+		expect(kindAt("local e = Enum.KeyCode.@@NotAnItem")).toBe("property")
+		expect(kindAt("local g = Enum.KeyCode.Clear.@@Name")).toBe("property")
+		expect(kindAt("local h = workspace.@@Gravity")).toBe("property")
+		expect(kindAt("local i = game.@@Workspace")).toBe("property")
+		expect(kindAt("local j = t.@@field")).toBe("property")
+		expect(kindAt("foo.KeyCode.@@Clear")).toBe("property")
+		expect(kindAt("a.b.@@c = 1")).toBe("property")
+		expect(kindAt("self.@@value += 1")).toBe("property")
+		expect(kindAt("local s = `{t.@@field}`")).toBe("property")
+	end)
+
+	it("leaves the left side, the dot, and other accesses alone", function()
+		expect(kindAt("local h = @@workspace.Gravity")).toBe("builtin")
+		expect(kindAt("local h = workspace@@.Gravity")).toBe("operator")
+		expect(kindAt("local j = @@t.field")).toBe("iden")
+		expect(kindAt("local j = t[@@field]")).toBe("iden")
+		expect(kindAt("local j = t.a .. @@b")).toBe("iden")
+		expect(kindAt("Enum.KeyCode:@@GetEnumItems()")).toBe("method")
+	end)
+
+	it("keeps type paths as types", function()
+		expect(kindAt("local m: Mod.@@Thing = x")).toBe("type")
+	end)
+end)
+
+describe("contextual keywords", function()
+	it("keeps the bare words as keywords", function()
+		expect(kindAt("@@type")).toBe("keyword")
+		expect(kindAt("@@typeof")).toBe("keyword")
+	end)
+
+	it("reads the words as the global functions in expressions", function()
+		expect(kindAt("{@@type}")).toBe("builtin")
+		expect(kindAt("@@type.")).toBe("builtin")
+		expect(kindAt("@@type,")).toBe("builtin")
+		expect(kindAt("{@@typeof}")).toBe("builtin")
+		expect(kindAt("@@typeof.")).toBe("builtin")
+		expect(kindAt("@@typeof,")).toBe("builtin")
+	end)
+
+	it("keeps alias statements as keywords", function()
+		expect(kindAt("@@type Foo = number")).toBe("keyword")
+		expect(kindAt("export @@type Foo = number")).toBe("keyword")
+		expect(kindAt("print(1) @@type Foo = number")).toBe("keyword")
+		expect(kindAt("do @@type Foo = number end")).toBe("keyword")
+		expect(kindAt("@@type\nFoo = number")).toBe("keyword")
+	end)
+
+	it("reads calls, indexes, and assignments as the global", function()
+		expect(kindAt("@@type(x)")).toBe("builtin")
+		expect(kindAt('@@type "x"')).toBe("builtin")
+		expect(kindAt("@@type[1] = 2")).toBe("builtin")
+		expect(kindAt("@@type:method()")).toBe("builtin")
+		expect(kindAt("@@type = 1")).toBe("builtin")
+		expect(kindAt("@@type += 1")).toBe("builtin")
+		expect(kindAt("@@type //= 2")).toBe("builtin")
+		expect(kindAt("@@type ..= 's'")).toBe("builtin")
+		expect(kindAt("@@type, other = 1, 2")).toBe("builtin")
+	end)
+
+	it("reads operand positions as the global", function()
+		expect(kindAt("local t = @@typeof(x)")).toBe("builtin")
+		expect(kindAt('if @@typeof(x) == "table" then end')).toBe("builtin")
+		expect(kindAt("local x = @@type")).toBe("builtin")
+		expect(kindAt("return @@typeof")).toBe("builtin")
+		expect(kindAt("print(@@type)")).toBe("builtin")
+		expect(kindAt("local m = `{@@type}`")).toBe("builtin")
+	end)
+
+	it("reads continue and export as names outside statement keywords", function()
+		expect(kindAt("@@continue = 1")).toBe("iden")
+		expect(kindAt("@@export = 1")).toBe("iden")
+		expect(kindAt("local @@continue = 1")).toBe("iden")
+		expect(kindAt("print(@@export)")).toBe("iden")
+		expect(kindAt("@@continue()")).toBe("functionName")
+		expect(kindAt("@@export.x = 1")).toBe("iden")
+		expect(kindAt("local k = obj.@@continue")).toBe("property")
+		expect(kindAt("local t: { @@continue: number }")).toBe("iden")
+	end)
+
+	it("keeps continue and export statements as keywords", function()
+		expect(kindAt("@@continue")).toBe("keyword")
+		expect(kindAt("for i = 1, 3 do @@continue end")).toBe("keyword")
+		expect(kindAt("if x then @@continue end")).toBe("keyword")
+		expect(kindAt("while true do\n\t@@continue\nend")).toBe("keyword")
+		expect(kindAt("@@export type T = number")).toBe("keyword")
+		expect(kindAt("local x: number\n@@export type T = number")).toBe("keyword")
+	end)
+
+	it("reads the branches of an if-expression as values", function()
+		expect(kindAt("local w = if a then print else @@type")).toBe("builtin")
+		expect(kindAt("local w = if a then @@type else 1")).toBe("builtin")
+		expect(kindAt("local w = if a then 1 elseif b then @@typeof else 2")).toBe("builtin")
+		expect(kindAt("local w = if a then 1 else if b then @@type else 2")).toBe("builtin")
+		expect(kindAt("local w = if a then 1 else if b then 2 else @@type")).toBe("builtin")
+		expect(kindAt("f(if a then @@type else 1)")).toBe("builtin")
+		expect(kindAt("return if a then 1 else @@type")).toBe("builtin")
+	end)
+
+	it("keeps statement if branches as statements", function()
+		expect(kindAt("if a then @@type Foo = number end")).toBe("keyword")
+		expect(kindAt("if a then x() else @@type Foo = number end")).toBe("keyword")
+		expect(kindAt("local y = if a then 1 else 2\nif b then @@type Bar = string end")).toBe("keyword")
+		expect(kindAt("if a then if b then @@type Foo = number end end")).toBe("keyword")
+		expect(kindAt("for _ = 1, 2 do if a then @@continue end end")).toBe("keyword")
+	end)
+
+	it("lets statement keywords end an unfinished if-expression", function()
+		expect(kindAt("local y = if a then\nlocal z = 1\nif b then @@type Bar = string end")).toBe("keyword")
+	end)
+
+	it("reads member names as plain fields and methods", function()
+		expect(kindAt("local k = obj.@@type")).toBe("property")
+		expect(kindAt("obj:@@type()")).toBe("method")
+	end)
+
+	it("keeps type query and field roles inside type expressions", function()
+		expect(kindAt("local x: @@typeof(y)")).toBe("keyword")
+		expect(kindAt("local x: typeof(@@y)")).toBe("iden")
+		expect(kindAt("local t: { @@type: string }")).toBe("iden")
+		expect(kindAt("type T = typeof(@@type)")).toBe("builtin")
+	end)
+end)
+
+describe("comments between tokens", function()
+	it("never count as the previous token", function()
+		expect(kindAt("local --[[c]] @@print = 1")).toBe("iden")
+		expect(kindAt("local a, --[[c]] @@print = 1")).toBe("iden")
+		expect(kindAt("local function f(--[[c]] @@print) end")).toBe("iden")
+		expect(kindAt("for --[[c]] @@print = 1, 2 do end")).toBe("iden")
+		expect(kindAt("local t = { --[[c]] @@print = 1 }")).toBe("iden")
+		expect(kindAt("local n = math --[[c]] . --[[c]] @@floor")).toBe("builtin")
+		expect(kindAt("local n = t. --[[c]] @@field")).toBe("property")
+		expect(kindAt("return -- c\n@@typeof")).toBe("builtin")
+		expect(kindAt("local x = 1 -- c\n@@type Foo = number")).toBe("keyword")
+	end)
+end)
+
+describe("declared names", function()
+	it("colors builtin names a local statement declares as identifiers", function()
+		expect(kindAt("local @@print = 1")).toBe("iden")
+		expect(kindAt("local print = 1 return @@print")).toBe("builtin")
+		expect(kindAt("local @@type = 1")).toBe("iden")
+		expect(kindAt("const @@print = 1")).toBe("iden")
+		expect(kindAt("local a, @@print = 1, 2")).toBe("iden")
+		expect(kindAt("local a: number, @@print = 1, 2")).toBe("iden")
+		expect(kindAt("local a: { x: number }, @@print = 1, 2")).toBe("iden")
+		expect(kindAt("local a, b\n@@print(x)")).toBe("builtin")
+		expect(kindAt("local a: number\n@@print(x)")).toBe("builtin")
+		expect(kindAt("local a, b\nf(x, @@print)")).toBe("builtin")
+		expect(kindAt("local a = 1, @@print")).toBe("builtin")
+	end)
+
+	it("colors builtin names a for loop declares as identifiers", function()
+		expect(kindAt("for @@print = 1, 2 do end")).toBe("iden")
+		expect(kindAt("for _, @@type in pairs({}) do end")).toBe("iden")
+		expect(kindAt("for i: number, @@print in pairs(t) do end")).toBe("iden")
+		expect(kindAt("for _, v in @@pairs(t) do end")).toBe("builtin")
+		expect(kindAt("for print = 1, 2 do @@print(1) end")).toBe("builtin")
+		expect(kindAt("for i = 1, @@select(2) do end")).toBe("builtin")
+	end)
+
+	it("colors builtin names used as function parameters as identifiers", function()
+		expect(kindAt("local function f(@@print, type) end")).toBe("iden")
+		expect(kindAt("local function f(print, @@type) end")).toBe("iden")
+		expect(kindAt("local function f(print) return @@print end")).toBe("builtin")
+		expect(kindAt("local f = function(@@print) end")).toBe("iden")
+		expect(kindAt("function obj:m(@@print) end")).toBe("iden")
+		expect(kindAt("function a.b(@@print) end")).toBe("iden")
+		expect(kindAt("function f<T>(@@print: T) end")).toBe("iden")
+		expect(kindAt("function f(a: number, @@print) end")).toBe("iden")
+		expect(kindAt("function f(a: { x: number }, @@print) end")).toBe("iden")
+		expect(kindAt("function f(\n\t@@print,\n\ttype\n) end")).toBe("iden")
+		expect(kindAt("f(function(@@print) end, print)")).toBe("iden")
+		expect(kindAt("f(function(print) end, @@print)")).toBe("builtin")
+		expect(kindAt("local function f(...) @@print(...) end")).toBe("builtin")
+	end)
+
+	it("colors declared function names that shadow builtins as function names", function()
+		expect(kindAt("local function @@print() end")).toBe("functionName")
+		expect(kindAt("function @@print() end")).toBe("functionName")
+		expect(kindAt("function math.@@floor() end")).toBe("builtin")
+		expect(kindAt("function @@math.floor() end")).toBe("builtin")
+		expect(kindAt("function mod.@@helper() end")).toBe("functionName")
+		expect(kindAt("function obj:@@print() end")).toBe("method")
+	end)
+
+	it("colors builtin names used as record keys as identifiers", function()
+		expect(kindAt("local t = { @@type = 1 }")).toBe("iden")
+		expect(kindAt("local t = { a = 1, @@print = 2 }")).toBe("iden")
+		expect(kindAt("local t = { a = 1; @@print = 2 }")).toBe("iden")
+		expect(kindAt("local t = { @@print --[[note]] = 2 }")).toBe("iden")
+		expect(kindAt("local t = { x = { @@print = 1 } }")).toBe("iden")
+		expect(kindAt("local t = { [@@print] = 1 }")).toBe("builtin")
+		expect(kindAt("local t = { @@print }")).toBe("builtin")
+		expect(kindAt("local t = { @@print == 1 }")).toBe("builtin")
+		expect(kindAt("local t = { a, @@print }")).toBe("builtin")
+		expect(kindAt("x, @@print = 1, 2")).toBe("builtin")
+	end)
+
+	it("only reads commas inside a brace as field separators", function()
+		expect(kindAt("pcall(function() a, @@print = 1, 2 end)")).toBe("builtin")
+		expect(kindAt("t[function() a, @@print = 1 end] = 1")).toBe("builtin")
+		expect(kindAt("f(a, { @@print = 1 }, print)")).toBe("iden")
+		expect(kindAt("f(a, { print = 1 }, @@print)")).toBe("builtin")
+		expect(kindAt("local t = { f(a, b), @@print = 1 }")).toBe("iden")
+		expect(kindAt("local t = { [f(a)] = 1, @@print = 2 }")).toBe("iden")
+	end)
+
+	it("reads commas inside a block stored in a table as statement pieces", function()
+		expect(kindAt("a = {\n\tfunction()\n\t\tb, @@print = 1, 1\n\tend,\n}")).toBe("builtin")
+		expect(kindAt("local t = { f = function() a, @@print = 1, 2 end }")).toBe("builtin")
+		expect(kindAt("local t = { function() if x then a, @@print = 1 end end }")).toBe("builtin")
+		expect(kindAt("local t = { function() if x then end a, @@print = 1 end }")).toBe("builtin")
+		expect(kindAt("local t = { function() do end a, @@print = 1 end }")).toBe("builtin")
+		expect(kindAt("local t = { function() while x do end a, @@print = 1 end }")).toBe("builtin")
+		expect(kindAt("local t = { function() for i = 1, 2 do end a, @@print = 1 end }")).toBe("builtin")
+		expect(kindAt("local t = { function() repeat a, @@print = 1 until x end }")).toBe("builtin")
+		expect(kindAt("local t = { function() repeat until x a, @@print = 1 end }")).toBe("builtin")
+		expect(kindAt("local t = { function() f(function() end) a, @@print = 1 end }")).toBe("builtin")
+		expect(kindAt("local t = { function() x = if a then b else c a, @@print = 1 end }")).toBe("builtin")
+		expect(kindAt("local t = { function() return { function() a, @@print = 1 end } end }")).toBe("builtin")
+	end)
+
+	it("reads fields again once a block stored in a table closes", function()
+		expect(kindAt("local t = { function() end, @@print = 1 }")).toBe("iden")
+		expect(kindAt("local t = { function() if x then end end, @@print = 1 }")).toBe("iden")
+		expect(kindAt("local t = { function() repeat until x end, @@print = 1 }")).toBe("iden")
+		expect(kindAt("local t = { f = function() x = if a then b else c end, @@print = 1 }")).toBe("iden")
+		expect(kindAt("local t = { function() local u = { a = 1, @@print = 2 } end }")).toBe("iden")
+		expect(kindAt("local t = { function() f(function() end) end, @@print = 1 }")).toBe("iden")
+		-- An unfinished function body closes with its table, so it cannot
+		-- leak into the fields of a later one.
+		expect(kindAt("local t = { function() }\nlocal u = { a = 1, @@print = 2 }")).toBe("iden")
+	end)
+end)
+
+describe("function names", function()
+	it("colors declared function names", function()
+		expect(kindAt("@@local function test() end")).toBe("keyword")
+		expect(kindAt("local @@function test() end")).toBe("keyword")
+		expect(kindAt("local function @@test() end")).toBe("functionName")
+		expect(kindAt("local function test() @@end")).toBe("keyword")
+		expect(kindAt("function @@test() end")).toBe("functionName")
+		expect(kindAt("local function @@f<T>(x: T) end")).toBe("functionName")
+		expect(kindAt("local function @@te")).toBe("functionName")
+	end)
+
+	it("colors only the last segment of a declared member path", function()
+		expect(kindAt("function @@mod.test() end")).toBe("iden")
+		expect(kindAt("function mod.@@test() end")).toBe("functionName")
+		expect(kindAt("function a.b.@@c() end")).toBe("functionName")
+	end)
+
+	it("colors generic declaration names through their name path", function()
+		expect(kindAt("function Foo:@@bar<T>() end")).toBe("method")
+		expect(kindAt("function Foo@@:bar<T>() end")).toBe("operator")
+		expect(kindAt("function Foo:bar<@@T>() end")).toBe("iden")
+		expect(kindAt("function a.@@b<T>() end")).toBe("functionName")
+		expect(kindAt("function Foo:@@ba")).toBe("method")
+		expect(kindAt("function Foo:bar<T>(x: @@T) end")).toBe("type")
+	end)
+
+	it("only treats a colon as a method colon inside the name path", function()
+		expect(kindAt("local f = function(a: @@number) end")).toBe("type")
+		expect(kindAt("function f(): @@number end")).toBe("type")
+		expect(kindAt("local function f() end local x: @@Foo = y")).toBe("type")
+	end)
+
+	it("colors called names", function()
+		expect(kindAt("@@call()")).toBe("functionName")
+		expect(kindAt('@@call "x"')).toBe("functionName")
+		expect(kindAt("@@call {}")).toBe("functionName")
+		expect(kindAt("@@call [[x]]")).toBe("functionName")
+		expect(kindAt("@@call --[[note]] ()")).toBe("functionName")
+		expect(kindAt("local x = @@call(1)")).toBe("functionName")
+		expect(kindAt("@@a.b()")).toBe("iden")
+		expect(kindAt("a.@@b()")).toBe("functionName")
+	end)
+
+	it("keeps builtin calls builtin", function()
+		expect(kindAt("@@print()")).toBe("builtin")
+		expect(kindAt("math.@@floor(1)")).toBe("builtin")
+	end)
+
+	it("leaves names that are not called or declared alone", function()
+		expect(kindAt("local @@call = 1")).toBe("iden")
+		expect(kindAt("@@x[1] = 2")).toBe("iden")
+		expect(kindAt("@@x = f()")).toBe("iden")
+		expect(kindAt("local @@test = function() end")).toBe("iden")
+		expect(kindAt("local m = @@t `x`")).toBe("iden")
+		expect(kindAt("local ok = @@a < b")).toBe("iden")
+	end)
+end)
+
 -- Awkward sources shared by the coverage and scanEach agreement tests.
-local COVERAGE_SOURCES = {
+const COVERAGE_SOURCES = table.freeze({
 	"local x: number? = nil",
 	"local u: { [string]: number } | nil = {}",
 	'local s = "say \\"hi\\"" .. "C:\\\\" .. `sum {math.max(1, 2)} done`',
@@ -378,7 +806,7 @@ local COVERAGE_SOURCES = {
 	'local emoji = "🍕" .. `{"🎲"}`',
 	")(*&^ garbage $$ ## !!",
 	"type Point = { x: number, y: number }\nexport type Points = { Point }\nlocal p = point :: Point\nlocal d: { [string]: (Point) -> number } = {}",
-}
+})
 
 describe("token stream coverage", function()
 	it("reassembles every source exactly", function()
@@ -394,13 +822,13 @@ describe("scanEach", function()
 		-- two walks would mishighlight in production while iterator-based
 		-- tests stay green.
 		for _, source in COVERAGE_SOURCES do
-			local scanned = {}
+			const scanned = {}
 			for kind, content in Lexer.scan(source) do
 				table.insert(scanned, kind)
 				table.insert(scanned, content)
 			end
 
-			local walked = {}
+			const walked = {}
 			Lexer.scanEach(source, function(kind, content)
 				table.insert(walked, kind)
 				table.insert(walked, content)
@@ -413,11 +841,11 @@ end)
 
 describe("scan from a start index", function()
 	it("covers the source from the given byte onward", function()
-		local source = "local x = 1\nprint(x)"
-		local startIndex = string.find(source, "print", 1, true)
+		const source = "local x = 1\nprint(x)"
+		const startIndex = string.find(source, "print", 1, true)
 		assert(startIndex, "sample lost its print call")
 
-		local parts = {}
+		const parts = {}
 		for _, content in Lexer.scan(source, startIndex) do
 			table.insert(parts, content)
 		end
@@ -425,7 +853,7 @@ describe("scan from a start index", function()
 	end)
 
 	it("yields nothing when the start index is past the end", function()
-		local kind, content = Lexer.scan("abc", 10)()
+		const kind, content = Lexer.scan("abc", 10)()
 		expect(kind).toBe(nil)
 		expect(content).toBe("")
 	end)
@@ -433,20 +861,20 @@ end)
 
 describe("iterator contract", function()
 	it("returns nil and an empty string once exhausted", function()
-		local iterator = Lexer.scan("local x = 1")
+		const iterator = Lexer.scan("local x = 1")
 		local kind, content = iterator()
 		while kind ~= nil do
 			kind, content = iterator()
 		end
 		expect(content).toBe("")
 
-		local kindAgain, contentAgain = iterator()
+		const kindAgain, contentAgain = iterator()
 		expect(kindAgain).toBe(nil)
 		expect(contentAgain).toBe("")
 	end)
 
 	it("returns nil and an empty string for an empty source", function()
-		local kind, content = Lexer.scan("")()
+		const kind, content = Lexer.scan("")()
 		expect(kind).toBe(nil)
 		expect(content).toBe("")
 	end)
@@ -457,8 +885,8 @@ end)
 	arrays. Tests use it to run a navigator dry and to compare two navigators
 	token by token.
 ]]
-local function drain(nav): ({ string }, { string })
-	local kinds, contents = {}, {}
+const function drain(nav): ({ string }, { string })
+	const kinds, contents = {}, {}
 	local kind, content = nav:Next()
 	while kind ~= nil do
 		table.insert(kinds, kind)
@@ -470,14 +898,14 @@ end
 
 describe("navigator", function()
 	it("iterates tokens with Next and Peek", function()
-		local nav = Lexer.navigator()
+		const nav = Lexer.navigator()
 		nav:SetSource("local x = 1")
 
 		local kind, content = nav:Next()
 		expect(kind).toBe("keyword")
 		expect(content).toBe("local ")
 
-		local peekedKind = nav:Peek(1)
+		const peekedKind = nav:Peek(1)
 		expect(peekedKind).toBe("iden")
 
 		kind, content = nav:Next()
@@ -486,53 +914,53 @@ describe("navigator", function()
 	end)
 
 	it("peeks without advancing", function()
-		local nav = Lexer.navigator()
+		const nav = Lexer.navigator()
 		nav:SetSource("local x = 1")
 
-		local firstPeekKind, firstPeekContent = nav:Peek(1)
-		local secondPeekKind, secondPeekContent = nav:Peek(1)
+		const firstPeekKind, firstPeekContent = nav:Peek(1)
+		const secondPeekKind, secondPeekContent = nav:Peek(1)
 		expect(secondPeekKind).toBe(firstPeekKind)
 		expect(secondPeekContent).toBe(firstPeekContent)
 
-		local kind, content = nav:Next()
+		const kind, content = nav:Next()
 		expect(kind).toBe(firstPeekKind)
 		expect(content).toBe(firstPeekContent)
 	end)
 
 	it("peeks multiple tokens ahead", function()
-		local nav = Lexer.navigator()
+		const nav = Lexer.navigator()
 		nav:SetSource("local x = 1")
 
-		local kind, content = nav:Peek(3)
+		const kind, content = nav:Peek(3)
 		expect(kind).toBe("operator")
 		expect(content).toBe("= ")
 	end)
 
 	it("peeks backward into already read tokens", function()
-		local nav = Lexer.navigator()
+		const nav = Lexer.navigator()
 		nav:SetSource("local x = 1")
 		nav:Next()
 		nav:Next()
 
-		local kind, content = nav:Peek(-1)
+		const kind, content = nav:Peek(-1)
 		expect(kind).toBe("keyword")
 		expect(content).toBe("local ")
 	end)
 
 	it("returns nil when reading or peeking past the end", function()
-		local nav = Lexer.navigator()
+		const nav = Lexer.navigator()
 		nav:SetSource("x")
 
 		expect(nav:Peek(5)).toBe(nil)
 
-		local kind = nav:Next()
+		const kind = nav:Next()
 		expect(kind).toBe("iden")
 		expect(nav:Next()).toBe(nil)
 		expect(nav:Next()).toBe(nil)
 	end)
 
 	it("keeps its position when reading past the end", function()
-		local nav = Lexer.navigator()
+		const nav = Lexer.navigator()
 		nav:SetSource("local x = 1")
 
 		-- Ten reads drain the four tokens and then keep reading past the end.
@@ -549,18 +977,18 @@ describe("navigator", function()
 	end)
 
 	it("resets its position when the source changes", function()
-		local nav = Lexer.navigator()
+		const nav = Lexer.navigator()
 		nav:SetSource("local x = 1")
 		drain(nav)
 
 		nav:SetSource("print(1)")
-		local kind, content = nav:Next()
+		const kind, content = nav:Next()
 		expect(kind).toBe("builtin")
 		expect(content).toBe("print")
 	end)
 
 	it("destroys without error", function()
-		local nav = Lexer.navigator()
+		const nav = Lexer.navigator()
 		nav:SetSource("local x = 1")
 		nav:Next()
 
@@ -570,14 +998,14 @@ describe("navigator", function()
 	end)
 
 	it("hotswaps to a new source", function()
-		local nav = Lexer.navigator()
+		const nav = Lexer.navigator()
 		nav:SetSource("local x = 1")
 		nav:Next()
 		nav:Next()
 
 		nav:HotswapSource("local x = 2 -- changed")
 
-		local parts = {}
+		const parts = {}
 		local kind, content = nav:Next()
 		while kind ~= nil do
 			table.insert(parts, content)
@@ -593,9 +1021,9 @@ describe("navigator", function()
 			surface as an error rather than reading like a clean end of the
 			source, which would silently blank everything past it.
 		]]
-		local function failingNavigator()
-			local nav = Navigator.new(function(src: string, startIndex: number?, seed)
-				local iterate = Lexer.scanRestartable(src, startIndex, seed)
+		const function failingNavigator()
+			const nav = Navigator.new(function(src: string, startIndex: number?, seed)
+				const iterate = Lexer.scanRestartable(src, startIndex, seed)
 				local produced = 0
 				return function()
 					produced += 1
@@ -609,21 +1037,21 @@ describe("navigator", function()
 			return nav
 		end
 
-		local nav = failingNavigator()
+		const nav = failingNavigator()
 		expect((nav:Next())).never.toBe(nil)
 		expect((nav:Next())).never.toBe(nil)
 		expect(function()
 			nav:Next()
 		end).toThrow("scanner exploded")
 
-		local peeked = failingNavigator()
+		const peeked = failingNavigator()
 		expect(function()
 			peeked:Peek(3)
 		end).toThrow("scanner exploded")
 	end)
 
 	it("seeks to the token containing a byte position", function()
-		local nav = Lexer.navigator()
+		const nav = Lexer.navigator()
 		nav:SetSource("abc def ghi")
 		drain(nav)
 
@@ -651,7 +1079,7 @@ end)
 
 -- The scan spy proves a hotswap resumed partway through the source instead
 -- of rescanning, without reading the navigator's internals.
-local navigatorWithScanSpy = Spies.navigatorWithScanSpy
+const navigatorWithScanSpy = Spies.navigatorWithScanSpy
 
 --[[
 	Scans oldSource through a navigator, hotswaps it to newSource, and
@@ -662,13 +1090,13 @@ local navigatorWithScanSpy = Spies.navigatorWithScanSpy
 	tokens surviving looks like from outside, rather than the full rescan
 	fallback running.
 ]]
-local function expectHotswapMatchesFresh(
+const function expectHotswapMatchesFresh(
 	oldSource: string,
 	newSource: string,
 	expectReuse: boolean?,
 	preScanCount: number?
 )
-	local swapped, scanStarts = navigatorWithScanSpy()
+	const swapped, scanStarts = navigatorWithScanSpy()
 	swapped:SetSource(oldSource)
 	if preScanCount == nil then
 		drain(swapped)
@@ -680,11 +1108,11 @@ local function expectHotswapMatchesFresh(
 
 	swapped:HotswapSource(newSource)
 
-	local fresh = Lexer.navigator()
+	const fresh = Lexer.navigator()
 	fresh:SetSource(newSource)
 
-	local swappedKinds, swappedContents = drain(swapped)
-	local freshKinds, freshContents = drain(fresh)
+	const swappedKinds, swappedContents = drain(swapped)
+	const freshKinds, freshContents = drain(fresh)
 	expect(swappedContents).toEqual(freshContents)
 	expect(swappedKinds).toEqual(freshKinds)
 
@@ -696,7 +1124,7 @@ end
 
 describe("hotswap reuse", function()
 	it("keeps cached tokens when the edit is near the end", function()
-		local body = string.rep("local x = math.floor(y) + 1\n", 30)
+		const body = string.rep("local x = math.floor(y) + 1\n", 30)
 		expectHotswapMatchesFresh(body .. "print(1)", body .. "print(2)", true)
 	end)
 
@@ -709,22 +1137,22 @@ describe("hotswap reuse", function()
 	end)
 
 	it("reuses tokens inside an edited table literal", function()
-		local head = "local config = {\n" .. string.rep("\tenabled = true,\n\tcount = math.max(1, 2),\n", 12)
+		const head = "local config = {\n" .. string.rep("\tenabled = true,\n\tcount = math.max(1, 2),\n", 12)
 		expectHotswapMatchesFresh(head .. '\tlabel = "old",\n}', head .. '\tlabel = "new",\n}', true)
 	end)
 
 	it("rescans an edited long string", function()
-		local head = "local a = 1\nlocal s = [[line one\nline two\n"
+		const head = "local a = 1\nlocal s = [[line one\nline two\n"
 		expectHotswapMatchesFresh(head .. "old]]\nprint(s)", head .. "new tail]]\nprint(s)")
 	end)
 
 	it("rescans an edited long comment", function()
-		local head = "local a = 1\n--[==[ note\n"
+		const head = "local a = 1\n--[==[ note\n"
 		expectHotswapMatchesFresh(head .. "old ]==]\nprint(1)", head .. "new ]==]\nprint(1)")
 	end)
 
 	it("rescans an interpolated string edited inside a hole", function()
-		local head = "local a = 1\nlocal m = `sum {math.max(1, "
+		const head = "local a = 1\nlocal m = `sum {math.max(1, "
 		expectHotswapMatchesFresh(head .. "2)} done`", head .. "30)} done`")
 	end)
 
@@ -736,6 +1164,64 @@ describe("hotswap reuse", function()
 		expectHotswapMatchesFresh("o: --a\n-5\nz", "o: --a\n--\nz")
 	end)
 
+	it("restores the open bracket kinds across the resume seam", function()
+		const body = string.rep("local x = math.floor(y) + 1\n", 30)
+		expectHotswapMatchesFresh(
+			"pcall(function()\n" .. body .. "a, pri",
+			"pcall(function()\n" .. body .. "a, print = 1, 2 end)",
+			true
+		)
+		expectHotswapMatchesFresh("local t = {\n" .. body .. "pri", "local t = {\n" .. body .. "print = 1 }", true)
+		expectHotswapMatchesFresh(
+			"local t = { function()\n" .. body .. "a, pri",
+			"local t = { function()\n" .. body .. "a, print = 1, 2 end }",
+			true
+		)
+		expectHotswapMatchesFresh(
+			"local t = { function()\n" .. body .. "end,\npri",
+			"local t = { function()\n" .. body .. "end,\nprint = 1 }",
+			true
+		)
+	end)
+
+	it("rescans an if-expression the edit extended", function()
+		const body = string.rep("local x = math.floor(y) + 1\n", 30)
+		expectHotswapMatchesFresh(body .. "local w = if a then 1 else", body .. "local w = if a then 1 else type", true)
+	end)
+
+	it("sees through a comment right before the resume seam", function()
+		const body = string.rep("local x = math.floor(y) + 1\n", 30)
+		expectHotswapMatchesFresh(body .. "local --[[c]] pri", body .. "local --[[c]] print = 1", true)
+		expectHotswapMatchesFresh(body .. "local t = math --[[c]] .", body .. "local t = math --[[c]] .floor", true)
+	end)
+
+	it("rescans a parameter list the edit extended", function()
+		const body = string.rep("local x = math.floor(y) + 1\n", 30)
+		expectHotswapMatchesFresh(body .. "local function f(a, ", body .. "local function f(a, print) end", true)
+	end)
+
+	it("rescans a local statement the edit extended", function()
+		const body = string.rep("local x = math.floor(y) + 1\n", 30)
+		expectHotswapMatchesFresh(body .. "local a, ", body .. "local a, print = 1, 2", true)
+	end)
+
+	it("rescans a declaration name path the edit extended", function()
+		const body = string.rep("local x = math.floor(y) + 1\n", 30)
+		expectHotswapMatchesFresh(body .. "function Foo:bar", body .. "function Foo:bar<T>() end", true)
+	end)
+
+	it("keeps member context across the resume seam", function()
+		-- The resume lands right after the dot, so the property check reads
+		-- the dot from the seeded history.
+		const body = string.rep("local x = math.floor(y) + 1\n", 30)
+		expectHotswapMatchesFresh(body .. "local k = t.fiel", body .. "local k = t.field", true)
+	end)
+
+	it("recolors a property that becomes a call", function()
+		const body = string.rep("local x = math.floor(y) + 1\n", 30)
+		expectHotswapMatchesFresh(body .. "t.field", body .. "t.field()", true)
+	end)
+
 	it("handles a whitespace only edit at the boundary", function()
 		expectHotswapMatchesFresh("local a = 1\nlocal b = 2", "local a = 1\nlocal b  = 2")
 	end)
@@ -745,19 +1231,19 @@ describe("hotswap reuse", function()
 	end)
 
 	it("handles a shorter source that cuts a token in half", function()
-		local head = "local x = math.floor(1.5)\n"
+		const head = "local x = math.floor(1.5)\n"
 		expectHotswapMatchesFresh(head .. "local name = 123", head .. "local na")
 	end)
 
 	it("reports how many bytes of the source the kept tokens cover", function()
-		local body = string.rep("local x = math.floor(y) + 1\n", 30)
-		local nav = Lexer.navigator()
+		const body = string.rep("local x = math.floor(y) + 1\n", 30)
+		const nav = Lexer.navigator()
 		nav:SetSource(body .. "print(1)")
 		drain(nav)
 
 		-- The edit only touches the digit, so the kept tokens reach into the
 		-- final line while stopping short of the changed byte at #body + 7.
-		local reused = nav:HotswapSource(body .. "print(2)")
+		const reused = nav:HotswapSource(body .. "print(2)")
 		expect(reused >= #body).toBe(true)
 		expect(reused <= #body + 6).toBe(true)
 
@@ -769,14 +1255,14 @@ describe("hotswap reuse", function()
 	end)
 
 	it("keeps everything when hotswapped to an identical source", function()
-		local source = string.rep("local x = math.floor(1.5)\n", 5)
-		local nav, scanStarts = navigatorWithScanSpy()
+		const source = string.rep("local x = math.floor(1.5)\n", 5)
+		const nav, scanStarts = navigatorWithScanSpy()
 		nav:SetSource(source)
 		drain(nav)
 
 		nav:HotswapSource(source)
 
-		local kind, content = nav:Next()
+		const kind, content = nav:Next()
 		expect(kind).toBe("keyword")
 		expect(content).toBe("local ")
 
@@ -790,20 +1276,20 @@ describe("hotswap reuse", function()
 	end)
 
 	it("hotswaps after a partial scan", function()
-		local body = string.rep("local x = 1\n", 10)
+		const body = string.rep("local x = 1\n", 10)
 		expectHotswapMatchesFresh(body .. "print(1)", body .. "print(2)", nil, 6)
 	end)
 
 	it("peeks in both directions after a hotswap", function()
-		local body = string.rep("local x = 1\n", 10)
-		local nav = Lexer.navigator()
+		const body = string.rep("local x = 1\n", 10)
+		const nav = Lexer.navigator()
 		nav:SetSource(body .. "print(1)")
 		drain(nav)
 		nav:HotswapSource(body .. "print(2)")
 		nav:Next()
 		nav:Next()
 
-		local fresh = Lexer.navigator()
+		const fresh = Lexer.navigator()
 		fresh:SetSource(body .. "print(2)")
 		fresh:Next()
 		fresh:Next()
@@ -824,6 +1310,9 @@ describe("language tables", function()
 	it("exposes keywords, builtins, and libraries", function()
 		expect(Lexer.language).toBeDefined()
 		expect(Lexer.language.keyword["local"]).toBe("keyword")
+		expect(Lexer.language.keyword["true"]).toBe("bool")
+		expect(Lexer.language.keyword["nil"]).toBe("nil")
+		expect(Lexer.language.builtin["typeof"]).toBe("function")
 		expect(Lexer.language.builtin["print"]).toBe("function")
 		expect(Lexer.language.builtin["buffer"]).toBe("table")
 		expect(Lexer.language.builtin["vector"]).toBe("table")

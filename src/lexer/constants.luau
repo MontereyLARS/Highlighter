@@ -1,21 +1,24 @@
 --!strict
+--!optimize 2
 
 --[[
 	Static classification tables the scanner dispatches on. The language module
-	holds the word tables, while this module holds raw byte values and byte
-	class lookups. Operator lexemes and the type context words live inline in
-	the scanner's comparison chains since nothing else reads them.
+	holds the word tables, while this module holds raw byte values, byte class
+	lookups, the lexemes that leave the scanner expecting an operand, and the
+	keywords whose meaning depends on where they sit.
+	Operator lexemes and the type context words live inline in the scanner's
+	comparison chains since nothing else reads them.
 ]]
 
 -- Byte class lookups, indexed by byte value. Bytes at 128 and above are
 -- treated as identifier characters so multibyte text lexes as idens.
-local IS_SPACE: { [number]: boolean } = {}
-local IS_DIGIT: { [number]: boolean } = {}
-local IS_IDEN_START: { [number]: boolean } = {}
-local IS_IDEN_CHAR: { [number]: boolean } = {}
-local IS_NUMBER_TAIL: { [number]: boolean } = {}
+const IS_SPACE: { [number]: boolean } = {}
+const IS_DIGIT: { [number]: boolean } = {}
+const IS_IDEN_START: { [number]: boolean } = {}
+const IS_IDEN_CHAR: { [number]: boolean } = {}
+const IS_NUMBER_TAIL: { [number]: boolean } = {}
 for byteValue = 0, 255 do
-	local char = string.char(byteValue)
+	const char = string.char(byteValue)
 	IS_SPACE[byteValue] = string.find(char, "[%c%s]") ~= nil
 	IS_DIGIT[byteValue] = string.find(char, "%d") ~= nil
 	IS_IDEN_START[byteValue] = string.find(char, "[%a_]") ~= nil or byteValue >= 128
@@ -25,7 +28,99 @@ for byteValue = 0, 255 do
 	IS_NUMBER_TAIL[byteValue] = string.find(char, "[%w_]") ~= nil
 end
 
-return {
+-- The lexemes after which the next word has to be an operand or a name
+-- being bound, so it can never start a statement. Every operator qualifies
+-- except the closing brackets and the vararg, which end an expression, and
+-- the semicolon, which ends a statement. The keywords are the ones that take
+-- an expression or a binding name next. The contextual keyword check reads
+-- this to tell a bare type at the start of a statement from a reference to
+-- the global type function, like the one in {type}.
+const EXPECTS_OPERAND: { [string]: boolean } = {}
+for _, lexeme in
+	{
+		"=",
+		"==",
+		"~=",
+		"<",
+		"<=",
+		">",
+		">=",
+		"+",
+		"-",
+		"*",
+		"/",
+		"//",
+		"%",
+		"^",
+		"..",
+		"#",
+		"~",
+		"(",
+		"{",
+		"[",
+		",",
+		".",
+		":",
+		"::",
+		"->",
+		"?",
+		"|",
+		"&",
+		"@",
+		"+=",
+		"-=",
+		"*=",
+		"/=",
+		"//=",
+		"%=",
+		"^=",
+		"..=",
+		"and",
+		"or",
+		"not",
+		"return",
+		"if",
+		"elseif",
+		"while",
+		"until",
+		"in",
+		"for",
+		"local",
+		"const",
+		"function",
+	}
+do
+	EXPECTS_OPERAND[lexeme] = true
+end
+
+-- Keywords that only ever appear in statements, never inside an expression.
+-- The if-expression tracking resets on them, so an unfinished if-expression
+-- cannot make later then and else keywords read as expression branches.
+const STATEMENT_KEYWORDS: { [string]: boolean } = {
+	["const"] = true,
+	["do"] = true,
+	["end"] = true,
+	["for"] = true,
+	["local"] = true,
+	["repeat"] = true,
+	["until"] = true,
+	["while"] = true,
+}
+
+-- The keywords Luau's lexer emits as plain names, which its parser only
+-- promotes to keywords at the start of a statement whose primary expression
+-- is the bare name alone. Anywhere else, as in {type} or continue = 1, they
+-- are ordinary names. typeof follows the same rule outside type expressions,
+-- even though the parser only reads it as a keyword inside them, because
+-- Studio colors a bare typeof statement the same way as a bare type.
+const CONTEXTUAL_KEYWORDS: { [string]: boolean } = {
+	["continue"] = true,
+	["export"] = true,
+	["type"] = true,
+	["typeof"] = true,
+}
+
+return table.freeze({
 	-- Byte values the dispatcher compares against directly.
 	BYTE_NEWLINE = string.byte("\n"),
 	BYTE_RETURN = string.byte("\r"),
@@ -64,9 +159,20 @@ return {
 	BYTE_LOWER_U = string.byte("u"),
 	BYTE_LOWER_Z = string.byte("z"),
 
-	IS_SPACE = IS_SPACE,
-	IS_DIGIT = IS_DIGIT,
-	IS_IDEN_START = IS_IDEN_START,
-	IS_IDEN_CHAR = IS_IDEN_CHAR,
-	IS_NUMBER_TAIL = IS_NUMBER_TAIL,
-}
+	-- The entry the scanner's open bracket path records for a statement
+	-- block, like a function body, opened inside a table constructor. It is
+	-- a byte no bracket uses, so the path stays a plain string that restart
+	-- snapshots carry and seeds restore without any translation.
+	BLOCK_MARKER = "b",
+	BYTE_BLOCK_MARKER = string.byte("b"),
+
+	IS_SPACE = table.freeze(IS_SPACE),
+	IS_DIGIT = table.freeze(IS_DIGIT),
+	IS_IDEN_START = table.freeze(IS_IDEN_START),
+	IS_IDEN_CHAR = table.freeze(IS_IDEN_CHAR),
+	IS_NUMBER_TAIL = table.freeze(IS_NUMBER_TAIL),
+
+	EXPECTS_OPERAND = table.freeze(EXPECTS_OPERAND),
+	STATEMENT_KEYWORDS = table.freeze(STATEMENT_KEYWORDS),
+	CONTEXTUAL_KEYWORDS = table.freeze(CONTEXTUAL_KEYWORDS),
+})

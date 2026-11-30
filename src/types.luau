@@ -1,4 +1,5 @@
 --!strict
+--!optimize 2
 
 --[[
 	Shared type definitions used across the highlighter's modules. This module
@@ -17,6 +18,11 @@ export type TokenName =
 	| "number"
 	| "comment"
 	| "operator"
+	| "bool"
+	| "nil"
+	| "functionName"
+	| "method"
+	| "property"
 	| "custom"
 
 export type TokenColors = {

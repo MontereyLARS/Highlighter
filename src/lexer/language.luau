@@ -1,4 +1,5 @@
 --!strict
+--!optimize 2
 
 --[[
 	The word tables the scanner classifies identifiers with. Keywords, global
@@ -13,30 +14,34 @@ type LanguageTable = {
 	libraries: { [string]: { [string]: string } },
 }
 
-local Language: LanguageTable = {
+const Language: LanguageTable = {
+	-- Each keyword maps to the token kind it emits as. The literal keywords
+	-- get their own kinds because Studio colors them apart from the rest,
+	-- through its Bool and Nil settings.
 	keyword = {
 		["and"] = "keyword",
 		["break"] = "keyword",
+		["const"] = "keyword",
 		["continue"] = "keyword",
 		["do"] = "keyword",
 		["else"] = "keyword",
 		["elseif"] = "keyword",
 		["end"] = "keyword",
 		["export"] = "keyword",
-		["false"] = "keyword",
+		["false"] = "bool",
 		["for"] = "keyword",
 		["function"] = "keyword",
 		["if"] = "keyword",
 		["in"] = "keyword",
 		["local"] = "keyword",
-		["nil"] = "keyword",
+		["nil"] = "nil",
 		["not"] = "keyword",
 		["or"] = "keyword",
 		["repeat"] = "keyword",
 		["return"] = "keyword",
 		["self"] = "keyword",
 		["then"] = "keyword",
-		["true"] = "keyword",
+		["true"] = "bool",
 		["type"] = "keyword",
 		["typeof"] = "keyword",
 		["until"] = "keyword",
@@ -44,7 +49,9 @@ local Language: LanguageTable = {
 	},
 
 	builtin = {
-		-- These are the global functions Luau itself provides.
+		-- These are the global functions Luau itself provides. The type and
+		-- typeof functions double as contextual keywords, and the scanner
+		-- decides per use which of the two a given occurrence is.
 		["assert"] = "function",
 		["error"] = "function",
 		["getfenv"] = "function",
@@ -65,6 +72,8 @@ local Language: LanguageTable = {
 		["setmetatable"] = "function",
 		["tonumber"] = "function",
 		["tostring"] = "function",
+		["type"] = "function",
+		["typeof"] = "function",
 		["unpack"] = "function",
 		["xpcall"] = "function",
 
@@ -88,10 +97,10 @@ local Language: LanguageTable = {
 		["vector"] = "table",
 
 		-- Roblox adds these global functions.
-		["DebuggerManager"] = "function",
+		--["DebuggerManager"] = "function",
 		["delay"] = "function",
 		["gcinfo"] = "function",
-		["PluginManager"] = "function",
+		--["PluginManager"] = "function",
 		["require"] = "function",
 		["settings"] = "function",
 		["spawn"] = "function",
@@ -133,6 +142,7 @@ local Language: LanguageTable = {
 		["Color3"] = "table",
 		["ColorSequence"] = "table",
 		["ColorSequenceKeypoint"] = "table",
+		["Content"] = "table",
 		["DateTime"] = "table",
 		["DockWidgetPluginGuiInfo"] = "table",
 		["Enum"] = "table",
@@ -140,10 +150,12 @@ local Language: LanguageTable = {
 		["FloatCurveKey"] = "table",
 		["Font"] = "table",
 		["Instance"] = "table",
+		["InstanceHandle"] = "table",
 		["NumberRange"] = "table",
 		["NumberSequence"] = "table",
 		["NumberSequenceKeypoint"] = "table",
 		["OverlapParams"] = "table",
+		["Path2DControlPoint"] = "table",
 		["PathWaypoint"] = "table",
 		["PhysicalProperties"] = "table",
 		["Random"] = "table",
@@ -153,11 +165,15 @@ local Language: LanguageTable = {
 		["Region3"] = "table",
 		["Region3int16"] = "table",
 		["RotationCurveKey"] = "table",
+		["Secret"] = "nil",
+		["SecurityCapabilities"] = "table",
 		["SharedTable"] = "table",
 		["task"] = "table",
 		["TweenInfo"] = "table",
 		["UDim"] = "table",
 		["UDim2"] = "table",
+		["User"] = "table",
+		["ValueCurveKey"] = "table",
 		["Vector2"] = "table",
 		["Vector2int16"] = "table",
 		["Vector3"] = "table",
@@ -410,6 +426,12 @@ local Language: LanguageTable = {
 			new = "function",
 		},
 
+		Content = {
+			fromAssetId = "function",
+			fromObject = "function",
+			fromUri = "function",
+		},
+
 		DateTime = {
 			fromIsoDate = "function",
 			fromLocalTime = "function",
@@ -444,6 +466,10 @@ local Language: LanguageTable = {
 			new = "function",
 		},
 
+		InstanceHandle = {
+			new = "function",
+		},
+
 		NumberRange = {
 			new = "function",
 		},
@@ -457,6 +483,10 @@ local Language: LanguageTable = {
 		},
 
 		OverlapParams = {
+			new = "function",
+		},
+
+		Path2DControlPoint = {
 			new = "function",
 		},
 
@@ -496,6 +526,11 @@ local Language: LanguageTable = {
 			new = "function",
 		},
 
+		SecurityCapabilities = {
+			fromCurrent = "function",
+			new = "function",
+		},
+
 		SharedTable = {
 			clear = "function",
 			clone = "function",
@@ -528,6 +563,15 @@ local Language: LanguageTable = {
 		UDim2 = {
 			fromOffset = "function",
 			fromScale = "function",
+			new = "function",
+		},
+
+		User = {
+			fromId = "function",
+			fromString = "function",
+		},
+
+		ValueCurveKey = {
 			new = "function",
 		},
 
@@ -566,10 +610,10 @@ local Language: LanguageTable = {
 
 -- The Enum library members come from the engine,
 -- so this fill is pcalled to silently skip in Lune/Lute/etc.
-local enumLibraryTable = Language.libraries.Enum
+const enumLibraryTable = Language.libraries.Enum
 
 pcall(function()
-	for _, enum in ipairs(Enum:GetEnums()) do
+	for _, enum in Enum:GetEnums() do
 		enumLibraryTable[tostring(enum)] = "Enum"
 	end
 end)

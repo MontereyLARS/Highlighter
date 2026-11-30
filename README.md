@@ -84,6 +84,11 @@ type TokenName =
     | "number"
     | "comment"
     | "operator"
+    | "bool"
+    | "nil"
+    | "functionName"
+    | "method"
+    | "property"
     | "custom"
 
 type TokenColors = {

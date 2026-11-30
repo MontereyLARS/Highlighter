@@ -1,4 +1,5 @@
 --!strict
+--!optimize 2
 
 --[[
 	Token colors for the highlighter. This module owns the active color map,
@@ -6,14 +7,14 @@
 	theme from inside a plugin.
 ]]
 
-local RunService = game:GetService("RunService")
+const RunService = game:GetService("RunService")
 
-local types = require(script.Parent.types)
+const types = require(script.Parent.types)
 
 -- The canonical token name list, one entry per TokenName. The annotation
 -- makes a typo here fail analyze, and the load check below keeps the color
 -- and Studio style maps complete against the list.
-local tokenNames: { types.TokenName } = {
+const tokenNames: { types.TokenName } = {
 	"background",
 	"iden",
 	"keyword",
@@ -23,11 +24,16 @@ local tokenNames: { types.TokenName } = {
 	"number",
 	"comment",
 	"operator",
+	"bool",
+	"nil",
+	"functionName",
+	"method",
+	"property",
 	"custom",
 }
 
-local Theme = {
-	tokenNames = tokenNames,
+const Theme = {
+	tokenNames = table.freeze(tokenNames),
 
 	-- Starts with default dark theme colors.
 	-- Keyed by string rather than TokenName because iterating
@@ -42,6 +48,14 @@ local Theme = {
 		["number"] = Color3.fromRGB(242, 186, 42),
 		["comment"] = Color3.fromRGB(106, 111, 129),
 		["operator"] = Color3.fromRGB(180, 186, 218),
+		-- Studio's defaults share one color across numbers, booleans, and
+		-- nil, and one across function names and methods, so the defaults
+		-- here keep those groupings.
+		["bool"] = Color3.fromRGB(242, 186, 42),
+		["nil"] = Color3.fromRGB(242, 186, 42),
+		["functionName"] = Color3.fromRGB(253, 251, 172),
+		["method"] = Color3.fromRGB(253, 251, 172),
+		["property"] = Color3.fromRGB(97, 161, 241),
 		["custom"] = Color3.fromRGB(158, 119, 255),
 	} :: { [string]: Color3 },
 }
@@ -50,7 +64,7 @@ local Theme = {
 -- since getColor falls back to iden and the Studio mapping would skip the
 -- name entirely, so module load verifies both against the canonical list.
 for _, tokenName in tokenNames do
-	local color: Color3? = Theme.tokenColors[tokenName]
+	const color: Color3? = Theme.tokenColors[tokenName]
 	assert(color ~= nil, `Theme.tokenColors is missing an entry for {tokenName}`)
 end
 
@@ -61,12 +75,12 @@ local themeChangedConnection: RBXScriptConnection? = nil
 -- Open font tags derived from the active colors. They rebuild whenever a
 -- color changes, so the rich text builder reads finished strings instead of
 -- paying a ToHex call and a concatenation per lookup.
-local tokenOpenTags: { [string]: string } = {}
+const tokenOpenTags: { [string]: string } = {}
 
 --[[
 	Builds the open font tag for the given color.
 ]]
-local function openTagFor(color: Color3): string
+const function openTagFor(color: Color3): string
 	return `<font color="#{color:ToHex()}">`
 end
 
@@ -98,7 +112,7 @@ end
 function Theme.getColor(tokenName: types.TokenName): Color3
 	-- The map's indexer claims every read succeeds, so the annotation widens
 	-- the result back to optional for the fallback check.
-	local color: Color3? = Theme.tokenColors[tokenName]
+	const color: Color3? = Theme.tokenColors[tokenName]
 	if color == nil then
 		return Theme.tokenColors.iden
 	end
@@ -111,7 +125,7 @@ end
 	fall back to the identifier color.
 ]]
 function Theme.getOpenTag(tokenName: types.TokenName): string
-	local openTag = tokenOpenTags[tokenName]
+	const openTag = tokenOpenTags[tokenName]
 	if openTag == nil then
 		return tokenOpenTags.iden
 	end
@@ -129,13 +143,13 @@ function Theme.matchStudioSettings(refreshCallback: () -> ()): boolean
 		return false
 	end
 
-	local success = pcall(function()
+	const success = pcall(function()
 		-- Accessing Studio settings errors outside of a Studio plugin,
 		-- so the surrounding pcall silently returns false there.
-		local studio = settings().Studio
+		const studio = settings().Studio
 		local studioTheme = studio.Theme
 
-		local function getTokens(): types.TokenColors
+		const function getTokens(): types.TokenColors
 			return {
 				["background"] = studioTheme:GetColor(Enum.StudioStyleGuideColor.ScriptBackground),
 				["iden"] = studioTheme:GetColor(Enum.StudioStyleGuideColor.ScriptText),
@@ -146,6 +160,11 @@ function Theme.matchStudioSettings(refreshCallback: () -> ()): boolean
 				["number"] = studioTheme:GetColor(Enum.StudioStyleGuideColor.ScriptNumber),
 				["comment"] = studioTheme:GetColor(Enum.StudioStyleGuideColor.ScriptComment),
 				["operator"] = studioTheme:GetColor(Enum.StudioStyleGuideColor.ScriptOperator),
+				["bool"] = studioTheme:GetColor(Enum.StudioStyleGuideColor.ScriptBool),
+				["nil"] = studioTheme:GetColor(Enum.StudioStyleGuideColor.ScriptNil),
+				["functionName"] = studioTheme:GetColor(Enum.StudioStyleGuideColor.ScriptFunctionName),
+				["method"] = studioTheme:GetColor(Enum.StudioStyleGuideColor.ScriptMethod),
+				["property"] = studioTheme:GetColor(Enum.StudioStyleGuideColor.ScriptProperty),
 				["custom"] = studioTheme:GetColor(Enum.StudioStyleGuideColor.ScriptBool),
 			}
 		end

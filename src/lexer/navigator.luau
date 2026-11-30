@@ -1,4 +1,5 @@
 --!strict
+--!optimize 2
 
 --[[
 	A token navigator supporting non-sequential reads over a source, caching
@@ -10,30 +11,30 @@
 ]]
 
 -- The scanner state a resumed scan needs beyond its start position. The
--- depth comes from a restart snapshot and the previous token contents come
--- back out of the token cache.
+-- open brackets come from a restart snapshot and the previous token contents
+-- come back out of the token cache.
 export type ScanSeed = {
-	depth: number,
+	brackets: string,
 	previous1: string,
 	previous2: string,
 	previous3: string,
 }
 
-type ScanFunction = (src: string, startIndex: number?, seed: ScanSeed?) -> () -> (string?, string, number?, number?)
+type ScanFunction = (src: string, startIndex: number?, seed: ScanSeed?) -> () -> (string?, string, string?, number?)
 
 -- How many bytes the common prefix measurement compares at a time before
 -- falling back to single bytes inside the first chunk that differs.
-local PREFIX_CHUNK = 256
+const PREFIX_CHUNK = 256
 
-local Navigator = {}
+const Navigator = {}
 
 --[[
 	Measures the longest shared byte prefix of two strings. Whole chunks
 	compare first so large untouched heads go quickly, then the first chunk
 	that differs walks byte by byte to the exact split point.
 ]]
-local function commonPrefixLength(a: string, b: string): number
-	local limit = math.min(#a, #b)
+const function commonPrefixLength(a: string, b: string): number
+	const limit = math.min(#a, #b)
 	local matched = 0
 	while
 		matched + PREFIX_CHUNK <= limit
@@ -56,7 +57,7 @@ end
 	alongside the rest.
 ]]
 function Navigator.new(scan: ScanFunction)
-	local nav = {
+	const nav = {
 		source = "",
 
 		realIndex = 0,
@@ -68,16 +69,17 @@ function Navigator.new(scan: ScanFunction)
 		-- cache stays cheap for the garbage collector to trace. tokenKinds
 		-- and tokenContents hold each token's two halves. endOffsets holds
 		-- each token's cumulative byte length, so endOffsets[k] + 1 is
-		-- where the token after k starts. restartDepths holds the bracket
-		-- depth right after a token and restartWatermarks the furthest byte
-		-- the scan had read by that point, lookahead included. Tokens the
-		-- scan cannot resume after store zero in both, and since a real
+		-- where the token after k starts. restartBrackets holds the open
+		-- brackets right after a token, innermost last, and
+		-- restartWatermarks the furthest byte the scan had read by that
+		-- point, lookahead included. Tokens the scan cannot resume after
+		-- store an empty string and zero, and since a real
 		-- watermark always covers at least the first token plus its peek
 		-- slack, a zero watermark alone marks the absent snapshot.
 		tokenKinds = table.create(50) :: { string },
 		tokenContents = table.create(50) :: { string },
 		endOffsets = table.create(50) :: { number },
-		restartDepths = table.create(50) :: { number },
+		restartBrackets = table.create(50) :: { string },
 		restartWatermarks = table.create(50) :: { number },
 	}
 
@@ -88,19 +90,19 @@ function Navigator.new(scan: ScanFunction)
 		cache with no restart points, which makes hotswapping fall back to a
 		full rescan.
 	]]
-	local function buildScanThread(startIndex: number?, seed: ScanSeed?): thread
+	const function buildScanThread(startIndex: number?, seed: ScanSeed?): thread
 		return coroutine.create(function()
-			for token, content, restartDepth, watermark in scan(nav.source, startIndex, seed) do
-				local tokenIndex = nav.realIndex + 1
+			for token, content, restartBrackets, watermark in scan(nav.source, startIndex, seed) do
+				const tokenIndex = nav.realIndex + 1
 				nav.realIndex = tokenIndex
 				nav.tokenKinds[tokenIndex] = token
 				nav.tokenContents[tokenIndex] = content
 				nav.endOffsets[tokenIndex] = (nav.endOffsets[tokenIndex - 1] or 0) + #content
-				if restartDepth ~= nil and watermark ~= nil then
-					nav.restartDepths[tokenIndex] = restartDepth
+				if restartBrackets ~= nil and watermark ~= nil then
+					nav.restartBrackets[tokenIndex] = restartBrackets
 					nav.restartWatermarks[tokenIndex] = watermark
 				else
-					nav.restartDepths[tokenIndex] = 0
+					nav.restartBrackets[tokenIndex] = ""
 					nav.restartWatermarks[tokenIndex] = 0
 				end
 				coroutine.yield(token, content)
@@ -114,13 +116,13 @@ function Navigator.new(scan: ScanFunction)
 		propagates rather than masquerading as a clean end of the stream and
 		silently truncating whatever the caller is building.
 	]]
-	local function fillTo(goalIndex: number)
-		local scanThread = nav.scanThread
+	const function fillTo(goalIndex: number)
+		const scanThread = nav.scanThread
 		if scanThread == nil then
 			return
 		end
 		while nav.realIndex < goalIndex and coroutine.status(scanThread) ~= "dead" do
-			local success, message = coroutine.resume(scanThread)
+			const success, message = coroutine.resume(scanThread)
 			if not success then
 				error(message, 0)
 			end
@@ -138,7 +140,7 @@ function Navigator.new(scan: ScanFunction)
 		self.tokenKinds = nil
 		self.tokenContents = nil
 		self.endOffsets = nil
-		self.restartDepths = nil
+		self.restartBrackets = nil
 		self.restartWatermarks = nil
 	end
 
@@ -154,7 +156,7 @@ function Navigator.new(scan: ScanFunction)
 		table.clear(nav.tokenKinds)
 		table.clear(nav.tokenContents)
 		table.clear(nav.endOffsets)
-		table.clear(nav.restartDepths)
+		table.clear(nav.restartBrackets)
 		table.clear(nav.restartWatermarks)
 
 		nav.scanThread = buildScanThread(nil, nil)
@@ -180,7 +182,7 @@ function Navigator.new(scan: ScanFunction)
 		-- that also carries a restart snapshot, since tokens without one
 		-- ended somewhere the scanner state cannot be rebuilt, like inside
 		-- a type context or an open interpolation hole.
-		local sharedPrefix = commonPrefixLength(nav.source, sourceString)
+		const sharedPrefix = commonPrefixLength(nav.source, sourceString)
 
 		-- A token's watermark always reaches past its own bytes, so every
 		-- token ending beyond the shared prefix is guaranteed to fail the
@@ -191,7 +193,7 @@ function Navigator.new(scan: ScanFunction)
 		local low, high = 1, nav.realIndex
 		local candidate = 0
 		while low <= high do
-			local mid = math.floor((low + high) / 2)
+			const mid = math.floor((low + high) / 2)
 			if nav.endOffsets[mid] <= sharedPrefix then
 				candidate = mid
 				low = mid + 1
@@ -204,7 +206,7 @@ function Navigator.new(scan: ScanFunction)
 		while candidate > 0 do
 			-- A zero watermark marks a token with no snapshot, and it needs
 			-- its own check because zero always sits inside the prefix.
-			local watermark = nav.restartWatermarks[candidate]
+			const watermark = nav.restartWatermarks[candidate]
 			if watermark ~= 0 and watermark <= sharedPrefix then
 				restartToken = candidate
 				break
@@ -221,19 +223,32 @@ function Navigator.new(scan: ScanFunction)
 			nav.tokenKinds[stale] = nil
 			nav.tokenContents[stale] = nil
 			nav.endOffsets[stale] = nil
-			nav.restartDepths[stale] = nil
+			nav.restartBrackets[stale] = nil
 			nav.restartWatermarks[stale] = nil
 		end
 		nav.realIndex = restartToken
 		nav.userIndex = 0
 		nav.source = sourceString
 
-		local contents = nav.tokenContents
-		local seed: ScanSeed = {
-			depth = nav.restartDepths[restartToken],
-			previous1 = contents[restartToken],
-			previous2 = contents[restartToken - 1] or "",
-			previous3 = contents[restartToken - 2] or "",
+		-- The scanner's lexeme history skips comments, so the seed collects
+		-- the last three cached tokens that are not comments.
+		const contents = nav.tokenContents
+		const kinds = nav.tokenKinds
+		const history = { "", "", "" }
+		local found = 0
+		local cursor = restartToken
+		while found < 3 and cursor > 0 do
+			if kinds[cursor] ~= "comment" then
+				found += 1
+				history[found] = contents[cursor]
+			end
+			cursor -= 1
+		end
+		const seed: ScanSeed = {
+			brackets = nav.restartBrackets[restartToken],
+			previous1 = history[1],
+			previous2 = history[2],
+			previous3 = history[3],
 		}
 		nav.scanThread = buildScanThread(nav.endOffsets[restartToken] + 1, seed)
 		return nav.endOffsets[restartToken]
@@ -253,7 +268,7 @@ function Navigator.new(scan: ScanFunction)
 		local low, high = 1, nav.realIndex
 		local before = 0
 		while low <= high do
-			local mid = math.floor((low + high) / 2)
+			const mid = math.floor((low + high) / 2)
 			if nav.endOffsets[mid] < position then
 				before = mid
 				low = mid + 1
@@ -272,7 +287,7 @@ function Navigator.new(scan: ScanFunction)
 	function nav.Next(_self: any): ...string?
 		-- The position only advances when a token actually comes back, so
 		-- reads past the end never drift where relative Peeks resolve.
-		local goalIndex = nav.userIndex + 1
+		const goalIndex = nav.userIndex + 1
 		if nav.realIndex < goalIndex then
 			fillTo(goalIndex)
 		end
@@ -289,7 +304,7 @@ function Navigator.new(scan: ScanFunction)
 		token range return nothing.
 	]]
 	function nav.Peek(_self: any, peekAmount: number): ...string?
-		local goalIndex = nav.userIndex + peekAmount
+		const goalIndex = nav.userIndex + peekAmount
 		if goalIndex <= 0 then
 			return
 		end
