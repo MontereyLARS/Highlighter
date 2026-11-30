@@ -1,0 +1,16 @@
+# Normalize line endings to LF in the repository and working tree.
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary Roblox files.
+*.rbxl binary
+*.rbxm binary
+
+# GitHub linguist hints.
+*.luau linguist-language=Luau
+wally.lock linguist-generated
+DevPackages/** linguist-vendored
