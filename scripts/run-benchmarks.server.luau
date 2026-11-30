@@ -6,19 +6,22 @@
 	garbage collector and the scheduler.
 ]]
 
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Packages = ReplicatedStorage:WaitForChild("Packages")
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+const Packages = ReplicatedStorage:WaitForChild("Packages")
 
-local HighlighterModule = Packages:WaitForChild("Highlighter")
-local Highlighter = require(HighlighterModule)
-local RichText = require(HighlighterModule:WaitForChild("richtext"))
-local Lexer = Highlighter.defaultLexer
+const HighlighterModule = Packages:WaitForChild("Highlighter")
+const Highlighter = require(HighlighterModule)
+const RichText = require(HighlighterModule:WaitForChild("richtext"))
+-- The lexer module itself rather than Highlighter.defaultLexer, whose public
+-- Lexer type marks scanEach and navigator optional and hides the navigator's
+-- internals the hotswap probe reads.
+const Lexer = require(HighlighterModule:WaitForChild("lexer"))
 
-local RUNS = 10
+const RUNS = 10
 
 -- The sample chunk exercises a bit of everything the scanner handles, so a
 -- source built from repeated copies of it approximates real module code.
-local SAMPLE_CHUNK = [==[
+const SAMPLE_CHUNK = [==[
 --!strict
 -- A sample chunk with strings, types, numbers, comments, and interpolation.
 local Players = game:GetService("Players")
@@ -47,14 +50,14 @@ local caster = (scoreFor :: any) :: (Entry) -> number
 --[[
 	Builds a benchmark source by repeating the sample chunk.
 ]]
-local function buildSource(chunkCount: number): string
+const function buildSource(chunkCount: number): string
 	return table.concat(table.create(chunkCount, SAMPLE_CHUNK), "\n")
 end
 
 --[[
 	Drains a scan of the given source and returns how many tokens it produced.
 ]]
-local function drainScan(source: string): number
+const function drainScan(source: string): number
 	local count = 0
 	for _ in Lexer.scan(source) do
 		count += 1
@@ -65,7 +68,7 @@ end
 --[[
 	Drains a navigator with Next and returns how many tokens it produced.
 ]]
-local function drainNavigator(nav): number
+const function drainNavigator(nav): number
 	local count = 0
 	while nav:Next() ~= nil do
 		count += 1
@@ -80,14 +83,14 @@ end
 	to work, which is how the hotswap benchmarks get a freshly scanned
 	navigator without paying for it inside the measurement.
 ]]
-local function measure(setup: () -> any, work: (any) -> ()): { number }
+const function measure(setup: () -> any, work: (any) -> ()): { number }
 	for _ = 1, 2 do
 		work(setup())
 	end
-	local times = table.create(RUNS)
+	const times = table.create(RUNS, 0)
 	for runIndex = 1, RUNS do
-		local state = setup()
-		local startTime = os.clock()
+		const state = setup()
+		const startTime = os.clock()
 		work(state)
 		times[runIndex] = os.clock() - startTime
 	end
@@ -99,12 +102,12 @@ end
 	Prints one benchmark's timings and returns the best run in seconds so
 	callers can derive throughput and speedup figures from it.
 ]]
-local function summarize(label: string, times: { number }): number
+const function summarize(label: string, times: { number }): number
 	local total = 0
 	for _, elapsed in times do
 		total += elapsed
 	end
-	local best = times[1]
+	const best = times[1]
 	print(
 		string.format(
 			"%s: best %.2f ms, mean %.2f ms over %d runs",
@@ -121,9 +124,9 @@ end
 	Returns a setup callback producing a navigator that has fully scanned the
 	given source, ready to be hotswapped.
 ]]
-local function scannedNavigator(source: string): () -> any
+const function scannedNavigator(source: string): () -> any
 	return function()
-		local nav = Lexer.navigator()
+		const nav = Lexer.navigator()
 		nav:SetSource(source)
 		drainNavigator(nav)
 		return nav
@@ -133,17 +136,17 @@ end
 --[[
 	Stands in for a benchmark that needs nothing built before each run.
 ]]
-local function noSetup(): any
+const function noSetup(): any
 	return nil
 end
 
-local source = buildSource(400)
-local lineCount = select(2, string.gsub(source, "\n", "\n")) + 1
-local tokenCount = drainScan(source)
+const source = buildSource(400)
+const lineCount = select(2, string.gsub(source, "\n", "\n")) + 1
+const tokenCount = drainScan(source)
 print(string.format("Source under test: %d lines, %.1f KB, %d tokens", lineCount, #source / 1024, tokenCount))
 print("")
 
-local scanBest = summarize(
+const scanBest = summarize(
 	"Lexer.scan full drain",
 	measure(noSetup, function()
 		drainScan(source)
@@ -157,7 +160,7 @@ print(
 	)
 )
 
-local scanEachBest = summarize(
+const scanEachBest = summarize(
 	"Lexer.scanEach full walk",
 	measure(noSetup, function()
 		local count = 0
@@ -175,10 +178,10 @@ summarize(
 	end)
 )
 
-local tailOld = source .. "\nlocal tail = 1\n"
-local tailNew = source .. "\nlocal tail = 2\n"
+const tailOld = source .. "\nlocal tail = 1\n"
+const tailNew = source .. "\nlocal tail = 2\n"
 
-local fullRescanBest = summarize(
+const fullRescanBest = summarize(
 	"Navigator full rescan",
 	measure(function()
 		return Lexer.navigator()
@@ -188,7 +191,7 @@ local fullRescanBest = summarize(
 	end)
 )
 
-local hotswapBest = summarize(
+const hotswapBest = summarize(
 	"Navigator hotswap, tail edit",
 	measure(scannedNavigator(tailOld), function(nav)
 		nav:HotswapSource(tailNew)
@@ -197,16 +200,16 @@ local hotswapBest = summarize(
 )
 
 -- One untimed probe shows how much of the cache the tail edit kept.
-local probe = Lexer.navigator()
+const probe = Lexer.navigator()
 probe:SetSource(tailOld)
 drainNavigator(probe)
-local cachedTokens = probe.realIndex
+const cachedTokens = probe.realIndex
 probe:HotswapSource(tailNew)
 print(string.format("  reused %d of %d cached tokens", probe.realIndex, cachedTokens))
 print(string.format("  %.1fx faster than the full rescan", fullRescanBest / hotswapBest))
 
-local headOld = "local head = 1\n" .. source
-local headNew = "local head = 2\n" .. source
+const headOld = "local head = 1\n" .. source
+const headNew = "local head = 2\n" .. source
 
 summarize(
 	"Navigator hotswap, head edit",
@@ -221,27 +224,27 @@ print("  the edit lands before every restart point, so this measures the full re
 	Discards built lines so the line building benchmarks measure only the
 	token and string work.
 ]]
-local function discardLine() end
+const function discardLine() end
 
-local rescanBuildBest = summarize(
+const rescanBuildBest = summarize(
 	"buildLines with a full rescan, tail edit",
 	measure(noSetup, function()
 		RichText.buildLines({
 			src = tailNew,
-			lexer = Lexer,
+			lexer = Highlighter.defaultLexer,
 			alwaysTagText = false,
 			onLine = discardLine,
 		})
 	end)
 )
 
-local hotswapBuildBest = summarize(
+const hotswapBuildBest = summarize(
 	"buildLines over a hotswapped navigator, tail edit",
 	measure(scannedNavigator(tailOld), function(nav)
 		nav:HotswapSource(tailNew)
 		RichText.buildLines({
 			src = tailNew,
-			lexer = Lexer,
+			lexer = Highlighter.defaultLexer,
 			tokens = function()
 				return nav:Next()
 			end,
@@ -252,15 +255,15 @@ local hotswapBuildBest = summarize(
 )
 print(string.format("  %.1fx faster than the full rescan build", rescanBuildBest / hotswapBuildBest))
 
-local skipBuildBest = summarize(
+const skipBuildBest = summarize(
 	"buildLines skipping lines the hotswap kept, tail edit",
 	measure(scannedNavigator(tailOld), function(nav)
 		-- This times the exact resume helper label population calls per
 		-- keystroke, so the benchmark cannot drift from the production path.
-		local tokens, startLine = RichText.resumeTokens(nav, tailNew, true)
+		const tokens, startLine = RichText.resumeTokens(nav, tailNew, true)
 		RichText.buildLines({
 			src = tailNew,
-			lexer = Lexer,
+			lexer = Highlighter.defaultLexer,
 			tokens = tokens,
 			startLine = startLine,
 			alwaysTagText = false,

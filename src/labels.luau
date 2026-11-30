@@ -1,4 +1,5 @@
 --!strict
+--!optimize 2
 
 --[[
 	Everything Instance-facing in the highlighter lives here. This module owns
@@ -7,29 +8,29 @@
 	TextObject goes away.
 ]]
 
-local types = require(script.Parent.types)
-local Theme = require(script.Parent.theme)
-local RichText = require(script.Parent.richtext)
+const types = require(script.Parent.types)
+const Theme = require(script.Parent.theme)
+const RichText = require(script.Parent.richtext)
 
-local defaultLexer = require(script.Parent.lexer) :: types.Lexer
+const defaultLexer = require(script.Parent.lexer) :: types.Lexer
 
-local textObjectData: { [types.TextObject]: types.ObjectData } = {}
-local cleanups: { [types.TextObject]: () -> () } = {}
+const textObjectData: { [types.TextObject]: types.ObjectData } = {}
+const cleanups: { [types.TextObject]: () -> () } = {}
 
-local Labels = {}
+const Labels = {}
 
 --[[
 	Measures the text area of the given textObject with any UIPadding applied.
 ]]
-local function getInnerAbsoluteSize(textObject: types.TextObject): Vector2
-	local fullSize = textObject.AbsoluteSize
+const function getInnerAbsoluteSize(textObject: types.TextObject): Vector2
+	const fullSize = textObject.AbsoluteSize
 
-	local padding: UIPadding? = textObject:FindFirstChildWhichIsA("UIPadding")
+	const padding: UIPadding? = textObject:FindFirstChildWhichIsA("UIPadding")
 	if padding then
-		local offsetX = padding.PaddingLeft.Offset + padding.PaddingRight.Offset
-		local scaleX = (fullSize.X * padding.PaddingLeft.Scale) + (fullSize.X * padding.PaddingRight.Scale)
-		local offsetY = padding.PaddingTop.Offset + padding.PaddingBottom.Offset
-		local scaleY = (fullSize.Y * padding.PaddingTop.Scale) + (fullSize.Y * padding.PaddingBottom.Scale)
+		const offsetX = padding.PaddingLeft.Offset + padding.PaddingRight.Offset
+		const scaleX = (fullSize.X * padding.PaddingLeft.Scale) + (fullSize.X * padding.PaddingRight.Scale)
+		const offsetY = padding.PaddingTop.Offset + padding.PaddingBottom.Offset
+		const scaleY = (fullSize.Y * padding.PaddingTop.Scale) + (fullSize.Y * padding.PaddingBottom.Scale)
 		return Vector2.new(fullSize.X - (scaleX + offsetX), fullSize.Y - (scaleY + offsetY))
 	else
 		return fullSize
@@ -44,12 +45,12 @@ end
 	reports real values. Never yielding also keeps label population atomic, so
 	rapid text changes cannot interleave their label writes.
 ]]
-local function getTextBounds(textObject: types.TextObject, numLines: number): Vector2
+const function getTextBounds(textObject: types.TextObject, numLines: number): Vector2
 	if textObject.ContentText == "" then
 		return Vector2.zero
 	end
 
-	local textBounds = textObject.TextBounds
+	const textBounds = textObject.TextBounds
 	if (textBounds.Y ~= textBounds.Y) or (textBounds.Y < 1) then
 		return Vector2.new(0, (textObject.TextSize * textObject.LineHeight) * numLines)
 	end
@@ -60,14 +61,14 @@ end
 	Gathers the info that is needed in order to set up a line label. The
 	caller passes the textObject's data in, so this always succeeds.
 ]]
-local function getLabelingInfo(textObject: types.TextObject, data: types.ObjectData): types.LabelingInfo
+const function getLabelingInfo(textObject: types.TextObject, data: types.ObjectData): types.LabelingInfo
 	-- One rich line builds per source line, so the cache length is the line
 	-- count and the alignment path never rescans the source. Empty sources
 	-- keep a floor of one line.
-	local numLines = math.max(#data.RichLines, 1)
+	const numLines = math.max(#data.RichLines, 1)
 
-	local textBounds = getTextBounds(textObject, numLines)
-	local textHeight = textBounds.Y / numLines
+	const textBounds = getTextBounds(textObject, numLines)
+	const textHeight = textBounds.Y / numLines
 
 	return {
 		textHeight = textHeight,
@@ -84,8 +85,8 @@ end
 	height would divide into NaN, so the labels pin to the top until the
 	AbsoluteSize connection realigns them against a real size.
 ]]
-local function getLabelPosition(labelingInfo: types.LabelingInfo, lineNumber: number): UDim2
-	local innerHeight = labelingInfo.innerAbsoluteSize.Y
+const function getLabelPosition(labelingInfo: types.LabelingInfo, lineNumber: number): UDim2
+	const innerHeight = labelingInfo.innerAbsoluteSize.Y
 	if innerHeight <= 0 then
 		return UDim2.fromScale(0, 0)
 	end
@@ -97,13 +98,13 @@ end
 	Style properties stay untouched here because geometry events fire far
 	more often than the font, size, or theme actually changes.
 ]]
-local function alignLabels(textObject: types.TextObject)
-	local data = textObjectData[textObject]
+const function alignLabels(textObject: types.TextObject)
+	const data = textObjectData[textObject]
 	if data == nil then
 		return
 	end
 
-	local labelingInfo = getLabelingInfo(textObject, data)
+	const labelingInfo = getLabelingInfo(textObject, data)
 	for lineNumber, lineLabel in data.Labels do
 		lineLabel.Size = labelingInfo.labelSize
 		lineLabel.Position = getLabelPosition(labelingInfo, lineNumber)
@@ -116,14 +117,14 @@ end
 	font or text size changes, while theme refreshes recolor the labels in
 	Labels.refresh instead.
 ]]
-local function restyleLabels(textObject: types.TextObject)
-	local data = textObjectData[textObject]
+const function restyleLabels(textObject: types.TextObject)
+	const data = textObjectData[textObject]
 	if data == nil then
 		return
 	end
 
-	local textFont = textObject.FontFace
-	local textSize = textObject.TextSize
+	const textFont = textObject.FontFace
+	const textSize = textObject.TextSize
 	for _, lineLabel in data.Labels do
 		lineLabel.FontFace = textFont
 		lineLabel.TextSize = textSize
@@ -136,9 +137,9 @@ end
 	always rebuilds instead of trusting a stale cache entry. Labels that are
 	already empty skip the write.
 ]]
-local function blankLabelsFrom(data: types.ObjectData, firstLine: number)
-	local lineLabels = data.Labels
-	local richLines = data.RichLines
+const function blankLabelsFrom(data: types.ObjectData, firstLine: number)
+	const lineLabels = data.Labels
+	const richLines = data.RichLines
 	for l = firstLine, #lineLabels do
 		richLines[l] = nil
 		if lineLabels[l].Text ~= "" then
@@ -154,12 +155,12 @@ end
 	keeps lexers built against a looser navigator shape rendering through
 	the plain scanning path rather than crashing mid populate.
 ]]
-local function buildNavigator(lexer: types.Lexer): types.TokenNavigator?
-	local navigatorFactory = lexer.navigator
+const function buildNavigator(lexer: types.Lexer): types.TokenNavigator?
+	const navigatorFactory = lexer.navigator
 	if navigatorFactory == nil then
 		return nil
 	end
-	local candidate: any = navigatorFactory()
+	const candidate: any = navigatorFactory()
 	if
 		type(candidate) ~= "table"
 		or type(candidate.SetSource) ~= "function"
@@ -176,18 +177,18 @@ end
 --[[
 	Creates and populates the line labels with the appropriate rich text.
 ]]
-local function populateLabels(props: types.HighlightProps)
-	local textObject = props.textObject
+const function populateLabels(props: types.HighlightProps)
+	const textObject = props.textObject
 
 	-- Untracked textObjects have nothing to populate.
-	local data = textObjectData[textObject]
+	const data = textObjectData[textObject]
 	if data == nil then
 		return
 	end
 
-	local src = RichText.normalize(props.src or textObject.Text)
-	local lexer = props.lexer or defaultLexer
-	local customLang = props.customLang
+	const src = RichText.normalize(props.src or textObject.Text)
+	const lexer = props.lexer or defaultLexer
+	const customLang = props.customLang
 
 	-- When nothing changed at all, the update skips entirely unless the
 	-- caller forces one. Everything else rebuilds every line, and the per
@@ -196,15 +197,15 @@ local function populateLabels(props: types.HighlightProps)
 	-- matches it, since a raw Text write can normalize back to the cached
 	-- string and the label folder can be deleted out from under us. Empty
 	-- sources deliberately have no folder, so they skip that check.
-	local forceUpdate = props.forceUpdate == true or lexer ~= data.Lexer or customLang ~= data.CustomLang
+	const forceUpdate = props.forceUpdate == true or lexer ~= data.Lexer or customLang ~= data.CustomLang
 	if data.Text == src and not forceUpdate and textObject.Text == src then
 		if src == "" or textObject:FindFirstChild("SyntaxHighlights") ~= nil then
 			return
 		end
 	end
 
-	local lineLabels = data.Labels
-	local richLines = data.RichLines
+	const lineLabels = data.Labels
+	const richLines = data.RichLines
 
 	-- Every cache updates before the Text write below, because under
 	-- immediate signal behavior that write re-enters populate through the
@@ -228,7 +229,7 @@ local function populateLabels(props: types.HighlightProps)
 
 	-- Luau cannot assign properties through a union of instance types, so writes
 	-- go through this narrowed alias. TextBox shares every property written here.
-	local writableTextObject = textObject :: TextLabel
+	const writableTextObject = textObject :: TextLabel
 
 	-- The textObject text always matches the normalized source.
 	writableTextObject.Text = src
@@ -256,7 +257,7 @@ local function populateLabels(props: types.HighlightProps)
 	-- folder here.
 	local lineFolder = textObject:FindFirstChild("SyntaxHighlights")
 	if lineFolder == nil then
-		local newFolder = Instance.new("Folder")
+		const newFolder = Instance.new("Folder")
 		newFolder.Name = "SyntaxHighlights"
 		newFolder.Parent = textObject
 		lineFolder = newFolder
@@ -265,7 +266,10 @@ local function populateLabels(props: types.HighlightProps)
 		canSkipLines = false
 	end
 
-	local labelingInfo = getLabelingInfo(textObject, data)
+	const labelingInfo = getLabelingInfo(textObject, data)
+	-- The line count the labeling info was sized against, so a rebuild that
+	-- changes it can realign every label against the new count below.
+	const alignedLineCount = math.max(#richLines, 1)
 
 	-- A force update distrusts every cached line, and clearing the cache is
 	-- what makes the diff below write each one. The clear sits after the
@@ -279,7 +283,7 @@ local function populateLabels(props: types.HighlightProps)
 		Grabs the label for the given line, building and positioning a new one
 		when the line has never had a label before.
 	]]
-	local function getOrCreateLabel(lineNumber: number): TextLabel
+	const function getOrCreateLabel(lineNumber: number): TextLabel
 		-- The cached label only counts while it still sits in the folder.
 		-- Writes to a destroyed instance succeed silently, so without the
 		-- liveness check a label deleted from outside would eat every future
@@ -287,13 +291,13 @@ local function populateLabels(props: types.HighlightProps)
 		-- so the replacement always receives the text it missed. The array's
 		-- indexer claims every read succeeds, so the annotation widens the
 		-- result back to optional for the check.
-		local lineLabel: TextLabel? = lineLabels[lineNumber]
+		const lineLabel: TextLabel? = lineLabels[lineNumber]
 		if lineLabel ~= nil and lineLabel.Parent == lineFolder then
 			return lineLabel
 		end
 		richLines[lineNumber] = nil
 
-		local newLabel = Instance.new("TextLabel")
+		const newLabel = Instance.new("TextLabel")
 		newLabel.Name = "Line_" .. lineNumber
 		newLabel.AutoLocalize = false
 		newLabel.RichText = true
@@ -317,9 +321,9 @@ local function populateLabels(props: types.HighlightProps)
 	-- source only pays to rescan and rebuild the tail lines. Hotswapping an
 	-- unchanged source keeps the whole cache, which is what force updates
 	-- from theme and customLang changes drain.
-	local tokens, startLine = RichText.resumeTokens(data.Navigator, src, canSkipLines)
+	const tokens, startLine = RichText.resumeTokens(data.Navigator, src, canSkipLines)
 
-	local lastLine = RichText.buildLines({
+	const lastLine = RichText.buildLines({
 		src = src,
 		lexer = lexer,
 		tokens = tokens,
@@ -334,7 +338,7 @@ local function populateLabels(props: types.HighlightProps)
 			-- without touching its text. Force updates clear the cache up
 			-- front, which makes this comparison write every line and is
 			-- what lets refresh repair externally clobbered label text.
-			local lineLabel = getOrCreateLabel(lineNumber)
+			const lineLabel = getOrCreateLabel(lineNumber)
 			if richLines[lineNumber] ~= richText then
 				richLines[lineNumber] = richText
 				lineLabel.Text = richText
@@ -345,6 +349,13 @@ local function populateLabels(props: types.HighlightProps)
 	-- Labels beyond the last source line are emptied rather than destroyed,
 	-- so they can be reused when the source grows again.
 	blankLabelsFrom(data, lastLine + 1)
+
+	-- Text changes only repopulate, and the bounds signal is not guaranteed
+	-- to fire after a line count change, so the labels realign here instead
+	-- of staying sized and positioned against the old count.
+	if lastLine ~= alignedLineCount then
+		alignLabels(textObject)
+	end
 end
 
 --[[
@@ -353,7 +364,7 @@ end
 	those connections and remove all labels.
 ]]
 function Labels.highlight(props: types.HighlightProps): () -> ()
-	local textObject = props.textObject
+	const textObject = props.textObject
 
 	-- A tracked textObject only needs its labels repopulated and realigned.
 	if cleanups[textObject] then
@@ -366,7 +377,7 @@ function Labels.highlight(props: types.HighlightProps): () -> ()
 	-- go through this narrowed alias. TextBox shares every property written here.
 	-- The normalized source itself writes inside populateLabels, which is the
 	-- one place that computes it.
-	local writableTextObject = textObject :: TextLabel
+	const writableTextObject = textObject :: TextLabel
 	writableTextObject.RichText = false
 	writableTextObject.TextXAlignment = Enum.TextXAlignment.Left
 	writableTextObject.TextYAlignment = Enum.TextYAlignment.Top
@@ -376,7 +387,7 @@ function Labels.highlight(props: types.HighlightProps): () -> ()
 
 	-- The lexer starts nil so the first populate takes its lexer change
 	-- branch, which is the one place navigators get built and torn down.
-	local data: types.ObjectData = {
+	const data: types.ObjectData = {
 		Text = "",
 		Labels = {},
 		RichLines = {},
@@ -389,9 +400,9 @@ function Labels.highlight(props: types.HighlightProps): () -> ()
 	-- The cleanup handler releases everything this highlight created. The
 	-- label folder resolves here rather than capturing one, since populate
 	-- rebuilds the folder whenever it goes missing.
-	local connections: { [string]: RBXScriptConnection } = {}
-	local function cleanup()
-		local lineFolder = textObject:FindFirstChild("SyntaxHighlights")
+	const connections: { [string]: RBXScriptConnection } = {}
+	const function cleanup()
+		const lineFolder = textObject:FindFirstChild("SyntaxHighlights")
 		if lineFolder ~= nil then
 			lineFolder:Destroy()
 		end
@@ -459,8 +470,8 @@ end
 	Refreshes all highlighted textObjects. Used when the theme changes.
 ]]
 function Labels.refresh(): ()
-	local backgroundColor = Theme.getColor("background")
-	local idenColor = Theme.getColor("iden")
+	const backgroundColor = Theme.getColor("background")
+	const idenColor = Theme.getColor("iden")
 
 	for textObject, data in textObjectData do
 		-- The base object colors only write on the first highlight call, so
@@ -470,7 +481,7 @@ function Labels.refresh(): ()
 		-- instance types. Geometry stays untouched because a color change
 		-- cannot move it, which is why this calls populate directly rather
 		-- than paying highlight's realignment pass.
-		local writableTextObject = textObject :: TextLabel
+		const writableTextObject = textObject :: TextLabel
 		writableTextObject.BackgroundColor3 = backgroundColor
 		writableTextObject.TextColor3 = idenColor
 		for _, lineLabel in data.Labels do

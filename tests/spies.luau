@@ -1,22 +1,23 @@
+--!optimize 2
 --[[
 	Scan spies shared by the test suites. Each spy records the byte where
 	every scan begins, which lets a test tell a resumed scan from a full
 	rescan without reading the navigator's internals.
 ]]
 
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Packages = ReplicatedStorage:WaitForChild("Packages")
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+const Packages = ReplicatedStorage:WaitForChild("Packages")
 
-local Lexer = require(Packages:WaitForChild("Highlighter"):WaitForChild("lexer"))
-local Navigator = require(Packages:WaitForChild("Highlighter"):WaitForChild("lexer"):WaitForChild("navigator"))
+const Lexer = require(Packages:WaitForChild("Highlighter"):WaitForChild("lexer"))
+const Navigator = require(Packages:WaitForChild("Highlighter"):WaitForChild("lexer"):WaitForChild("navigator"))
 
-local Spies = {}
+const Spies = {}
 
 --[[
 	Builds one navigator that appends each scan's start byte onto the given
 	list before handing the scan off to the real scanner.
 ]]
-local function spyNavigator(scanStarts: { number }): any
+const function spyNavigator(scanStarts: { number }): any
 	return Navigator.new(function(src: string, startIndex: number?, seed: any)
 		table.insert(scanStarts, startIndex or 1)
 		return Lexer.scanRestartable(src, startIndex, seed)
@@ -28,7 +29,7 @@ end
 	drive the navigator directly.
 ]]
 function Spies.navigatorWithScanSpy(): (any, { number })
-	local scanStarts: { number } = {}
+	const scanStarts: { number } = {}
 	return spyNavigator(scanStarts), scanStarts
 end
 
@@ -38,8 +39,8 @@ end
 	lexer builds appends onto the one returned list.
 ]]
 function Spies.lexerWithScanSpy(): (any, { number })
-	local scanStarts: { number } = {}
-	local spyLexer = {
+	const scanStarts: { number } = {}
+	const spyLexer = {
 		scan = Lexer.scan,
 		scanEach = Lexer.scanEach,
 		navigator = function()

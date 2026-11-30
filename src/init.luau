@@ -1,4 +1,5 @@
 --!strict
+--!optimize 2
 
 --[[
 	The public face of Highlighter. Rendering math lives in richtext.luau,
@@ -6,12 +7,12 @@
 	This module just exposes them as one cohesive API.
 ]]
 
-local types = require(script.types)
-local Theme = require(script.theme)
-local RichText = require(script.richtext)
-local Labels = require(script.labels)
+const types = require(script.types)
+const Theme = require(script.theme)
+const RichText = require(script.richtext)
+const Labels = require(script.labels)
 
-local Highlighter = {
+const Highlighter = {
 	defaultLexer = require(script.lexer) :: types.Lexer,
 }
 

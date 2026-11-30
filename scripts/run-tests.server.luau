@@ -8,21 +8,21 @@
 -- selene: allow(global_usage)
 _G.NOCOLOR = true
 
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local DevPackages = ReplicatedStorage:WaitForChild("DevPackages")
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
+const DevPackages = ReplicatedStorage:WaitForChild("DevPackages")
 
-local Jest = require(DevPackages:WaitForChild("Jest"))
+const Jest = require(DevPackages:WaitForChild("Jest"))
 
-local runCLIOptions = {
+const runCLIOptions = {
 	verbose = true,
 	ci = false,
 }
 
-local projects = {
+const projects = {
 	ReplicatedStorage:WaitForChild("TestProject"),
 }
 
-local status, result = Jest.runCLI(script, runCLIOptions, projects):awaitStatus()
+const status, result = Jest.runCLI(script, runCLIOptions, projects):awaitStatus()
 
 -- run-in-roblox can drop log output that is still queued when the place
 -- closes, so give it a moment to drain before returning.
@@ -35,7 +35,7 @@ if status ~= "Resolved" then
 	error(`Jest did not complete: {tostring(result)}`)
 end
 
-local runResults = result.results
+const runResults = result.results
 
 -- Jest already rejects a project that matches zero test files, so this
 -- guard exists for config drift that would make an empty run resolve, like
