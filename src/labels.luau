@@ -19,24 +19,6 @@ const cleanups: { [types.TextObject]: () -> () } = {}
 
 const Labels = {}
 
---[[
-	Measures the text area of the given textObject with any UIPadding applied.
-]]
-const function getInnerAbsoluteSize(textObject: types.TextObject): Vector2
-	const fullSize = textObject.AbsoluteSize
-
-	const padding: UIPadding? = textObject:FindFirstChildWhichIsA("UIPadding")
-	if padding then
-		const offsetX = padding.PaddingLeft.Offset + padding.PaddingRight.Offset
-		const scaleX = (fullSize.X * padding.PaddingLeft.Scale) + (fullSize.X * padding.PaddingRight.Scale)
-		const offsetY = padding.PaddingTop.Offset + padding.PaddingBottom.Offset
-		const scaleY = (fullSize.Y * padding.PaddingTop.Scale) + (fullSize.Y * padding.PaddingBottom.Scale)
-		return Vector2.new(fullSize.X - (scaleX + offsetX), fullSize.Y - (scaleY + offsetY))
-	else
-		return fullSize
-	end
-end
-
 -- The probe lays out two lines, so the line height it reports is the
 -- distance from one line's top to the next rather than one line's extent.
 const PROBE_NAME = "LineHeightProbe"
@@ -130,16 +112,15 @@ end
 
 --[[
 	Gathers the info that is needed in order to set up a line label. Line
-	geometry depends only on the line height and the inner height, never on
-	how many lines the source holds, so labels keep their positions when
-	lines come and go above or below them.
+	geometry depends only on the line height, never on how many lines the
+	source holds or how big the textObject is, so labels keep their
+	positions when lines come and go above or below them.
 ]]
 const function getLabelingInfo(textObject: types.TextObject, data: types.ObjectData): types.LabelingInfo
 	const textHeight = measureLineHeight(textObject, data)
 
 	return {
 		textHeight = textHeight,
-		innerAbsoluteSize = getInnerAbsoluteSize(textObject),
 		textColor = Theme.getColor("iden"),
 		textFont = textObject.FontFace,
 		textSize = textObject.TextSize,
@@ -148,16 +129,15 @@ const function getLabelingInfo(textObject: types.TextObject, data: types.ObjectD
 end
 
 --[[
-	Computes a line label's position from the labeling info. A zero inner
-	height would divide into NaN, so the labels pin to the top until the
-	AbsoluteSize connection realigns them against a real size.
+	Computes a line label's position from the labeling info. The offset is
+	in the same units as the measured line height, so it never depends on
+	the textObject's size. A position scaled by that size would feed back
+	into it whenever the size follows the labels, as with AutomaticSize,
+	where every realignment resized the textObject and fired its size
+	change again without ever settling.
 ]]
 const function getLabelPosition(labelingInfo: types.LabelingInfo, lineNumber: number): UDim2
-	const innerHeight = labelingInfo.innerAbsoluteSize.Y
-	if innerHeight <= 0 then
-		return UDim2.fromScale(0, 0)
-	end
-	return UDim2.fromScale(0, labelingInfo.textHeight * (lineNumber - 1) / innerHeight)
+	return UDim2.fromOffset(0, labelingInfo.textHeight * (lineNumber - 1))
 end
 
 --[[
@@ -166,22 +146,17 @@ end
 	no longer all agree, so the next alignment pass has to write every one.
 ]]
 const function notePlacement(data: types.ObjectData, labelingInfo: types.LabelingInfo)
-	if
-		data.AlignedTextHeight ~= labelingInfo.textHeight
-		or data.AlignedInnerHeight ~= labelingInfo.innerAbsoluteSize.Y
-	then
+	if data.AlignedTextHeight ~= labelingInfo.textHeight then
 		data.AlignedTextHeight = nil
-		data.AlignedInnerHeight = nil
 	end
 end
 
 --[[
-	Sizes and positions the line labels against the textObject's geometry.
-	Style properties stay untouched here because geometry events fire far
-	more often than the font, size, or theme actually changes. Bounds change
-	on most keystrokes that touch the longest line or the line count, so a
-	pass whose line height and inner height match what every label already
-	has skips its writes.
+	Sizes and positions the line labels at the measured line height. Style
+	properties stay untouched here because geometry events fire far more
+	often than the font, size, or theme actually changes. Bounds change on
+	most keystrokes that touch the longest line or the line count, so a pass
+	whose line height matches what every label already has skips its writes.
 ]]
 alignLabels = function(textObject: types.TextObject)
 	const data = textObjectData[textObject]
@@ -190,8 +165,7 @@ alignLabels = function(textObject: types.TextObject)
 	end
 
 	const labelingInfo = getLabelingInfo(textObject, data)
-	const innerHeight = labelingInfo.innerAbsoluteSize.Y
-	if data.AlignedTextHeight == labelingInfo.textHeight and data.AlignedInnerHeight == innerHeight then
+	if data.AlignedTextHeight == labelingInfo.textHeight then
 		return
 	end
 	for lineNumber, lineLabel in data.Labels do
@@ -199,7 +173,6 @@ alignLabels = function(textObject: types.TextObject)
 		lineLabel.Position = getLabelPosition(labelingInfo, lineNumber)
 	end
 	data.AlignedTextHeight = labelingInfo.textHeight
-	data.AlignedInnerHeight = innerHeight
 end
 
 --[[
@@ -571,7 +544,6 @@ function Labels.highlight(props: types.HighlightProps): () -> ()
 		LineMetrics = nil,
 		Probe = nil,
 		AlignedTextHeight = nil,
-		AlignedInnerHeight = nil,
 	}
 	textObjectData[textObject] = data
 
@@ -619,10 +591,10 @@ function Labels.highlight(props: types.HighlightProps): () -> ()
 			customLang = data.CustomLang,
 		})
 	end)
+	-- Label geometry never depends on the textObject's size, so a resize
+	-- needs no realignment, while a bounds change can come from a new line
+	-- height that the cached measurement has not seen yet.
 	connections["TextBoundsChanged"] = textObject:GetPropertyChangedSignal("TextBounds"):Connect(function()
-		alignLabels(textObject)
-	end)
-	connections["AbsoluteSizeChanged"] = textObject:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
 		alignLabels(textObject)
 	end)
 	-- A font or text size change restyles the labels and realigns them right
@@ -658,7 +630,12 @@ function Labels.refresh(): ()
 		-- narrowed alias because Luau cannot assign through a union of
 		-- instance types. Geometry stays untouched because a color change
 		-- cannot move it, which is why this calls populate directly rather
-		-- than paying highlight's realignment pass.
+		-- than paying highlight's realignment pass. The source comes from the
+		-- live Text rather than the cached copy, because under deferred
+		-- signals a Text write earlier in the same thread has not reached
+		-- the cache yet, and rebuilding from the cache would write the old
+		-- source back over it. The queued Text handler then finds the cache
+		-- current and returns early.
 		const writableTextObject = textObject :: TextLabel
 		writableTextObject.BackgroundColor3 = backgroundColor
 		writableTextObject.TextColor3 = idenColor
@@ -669,7 +646,6 @@ function Labels.refresh(): ()
 		populateLabels({
 			textObject = textObject,
 			forceUpdate = true,
-			src = data.Text,
 			lexer = data.Lexer,
 			customLang = data.CustomLang,
 		})

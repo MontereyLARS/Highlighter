@@ -72,7 +72,6 @@ export type LabelingInfo = {
 	-- The height of one line of text, which is also the distance from one
 	-- line's top to the next.
 	textHeight: number,
-	innerAbsoluteSize: Vector2,
 	textColor: Color3,
 	textFont: Font,
 	textSize: number,
@@ -99,11 +98,10 @@ export type ObjectData = {
 	-- The hidden label the line height is measured through, which lives in
 	-- the label folder.
 	Probe: TextLabel?,
-	-- The line height and inner height every label was last aligned to, so
-	-- an alignment pass with nothing new to apply can skip its writes. Nil
-	-- means the labels may not all agree and the next pass writes them all.
+	-- The line height every label was last aligned to, so an alignment pass
+	-- with nothing new to apply can skip its writes. Nil means the labels
+	-- may not all agree and the next pass writes them all.
 	AlignedTextHeight: number?,
-	AlignedInnerHeight: number?,
 }
 
 export type LineMetrics = {

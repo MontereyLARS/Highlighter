@@ -124,8 +124,11 @@ describe("highlight", function()
 		Highlighter.highlight({ textObject = textObject })
 
 		const labels = getLineLabels(textObject)
-		expect(labels[1].Position.Y.Scale).toBe(0)
-		expect(labels[2].Position.Y.Scale > 0).toBe(true)
+		expect(labels[1].Position.Y.Offset).toBe(0)
+		expect(labels[2].Position.Y.Offset > 0).toBe(true)
+		-- Positions are pure offsets, so they never depend on the
+		-- textObject's size.
+		expect(labels[2].Position.Y.Scale).toBe(0)
 		expect(labels[1].Size.X.Scale).toBe(1)
 		expect(labels[1].Size.Y.Offset > 0).toBe(true)
 	end)
@@ -146,9 +149,8 @@ describe("highlight", function()
 		Highlighter.highlight({ textObject = textObject })
 
 		const pitch = linePitch()
-		const innerHeight = textObject.AbsoluteSize.Y
 		const labels = getLineLabels(textObject)
-		expect(math.abs(labels[3].Position.Y.Scale * innerHeight - 2 * pitch) < 0.01).toBe(true)
+		expect(math.abs(labels[3].Position.Y.Offset - 2 * pitch) < 0.01).toBe(true)
 		expect(labels[1].Size.Y.Offset).toBe(math.ceil(pitch))
 	end)
 
@@ -160,9 +162,8 @@ describe("highlight", function()
 		Highlighter.highlight({ textObject = textObject })
 
 		const pitch = linePitch()
-		const innerHeight = textObject.AbsoluteSize.Y
 		const lastLabel = getLineLabels(textObject)[2000]
-		expect(math.abs(lastLabel.Position.Y.Scale * innerHeight - 1999 * pitch) < 0.5).toBe(true)
+		expect(math.abs(lastLabel.Position.Y.Offset - 1999 * pitch) < 0.5).toBe(true)
 	end)
 
 	it("keeps label geometry when the line count changes", function()
@@ -189,8 +190,52 @@ describe("highlight", function()
 		end)
 		expect(resized).toBe(true)
 		const pitch = linePitch(32)
-		const secondTop = getLineLabels(textObject)[2].Position.Y.Scale * textObject.AbsoluteSize.Y
+		const secondTop = getLineLabels(textObject)[2].Position.Y.Offset
 		expect(math.abs(secondTop - pitch) < 0.01).toBe(true)
+	end)
+
+	-- An automatically sized textObject grows to fit the labels, so label
+	-- positions scaled by its size fed back into that size and every
+	-- realignment fired another size change. Removing lines left the blank
+	-- spare labels deciding the size, which never settled and hit the
+	-- engine's event re-entrancy limit.
+	it("settles on an automatically sized textObject when lines are removed", function()
+		const LogService = game:GetService("LogService")
+		const textObject = makeTextObject(string.rep("local x = 1\n", 30) .. "local x = 1", "TextBox")
+		textObject.AutomaticSize = Enum.AutomaticSize.Y
+		textObject.Size = UDim2.fromOffset(400, 0)
+		Highlighter.highlight({ textObject = textObject })
+		task.wait()
+
+		const reentrancyErrors: { string } = {}
+		const logConnection = LogService.MessageOut:Connect(function(message: string)
+			if string.find(message, "re-entrancy", 1, true) ~= nil then
+				table.insert(reentrancyErrors, message)
+			end
+		end)
+		local sizeChanges = 0
+		const sizeConnection = textObject:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			sizeChanges += 1
+		end)
+
+		-- Remove lines a few times so each edit leaves more blank spares.
+		for remaining = 20, 5, -5 do
+			textObject.Text = string.rep("local x = 1\n", remaining) .. "local x = 1"
+			task.wait()
+		end
+		task.wait()
+		task.wait()
+		logConnection:Disconnect()
+		sizeConnection:Disconnect()
+
+		expect(reentrancyErrors).toEqual({})
+		-- A settled resize fires a handful of times per edit, while the
+		-- runaway loop fires until the engine cuts it off.
+		expect(sizeChanges < 20).toBe(true)
+
+		const pitch = linePitch()
+		const labels = getLineLabels(textObject)
+		expect(math.abs(labels[6].Position.Y.Offset - 5 * pitch) < 0.01).toBe(true)
 	end)
 
 	it("writes colored rich text into the line labels", function()
@@ -939,12 +984,14 @@ describe("cleanup", function()
 		screenGui:Destroy()
 		task.wait()
 
-		-- Property writes still work on destroyed instances, so a leaked
-		-- entry would let refresh overwrite this text with the stored
-		-- source, while a released one leaves it alone.
+		-- The label folder died with the ancestor, and refresh force rebuilds
+		-- every tracked entry, so a leaked entry would build a fresh folder
+		-- on the destroyed textObject or error trying, while a released one
+		-- leaves it alone.
 		textObject.Text = "tampered"
 		Highlighter.refresh()
 		task.wait()
+		expect(textObject:FindFirstChild("SyntaxHighlights")).toBe(nil)
 		expect(textObject.Text).toBe("tampered")
 	end)
 end)
@@ -1060,5 +1107,57 @@ describe("refresh", function()
 		Highlighter.setTokenColors({ keyword = savedKeyword })
 
 		expect(recolored).toBe(true)
+	end)
+
+	-- Under deferred signals the Text handler that would record a new source
+	-- has not run yet when refresh is called in the same thread, so a refresh
+	-- that rebuilds from the cached source writes the old text back.
+	it("keeps text written just before a refresh in the same thread", function()
+		const textObject = makeTextObject("local x = 1", "TextBox")
+		Highlighter.highlight({ textObject = textObject })
+
+		-- No yield between these two lines, so the Text handler is still queued.
+		textObject.Text = "local y = 2"
+		Highlighter.refresh()
+
+		task.wait()
+		task.wait()
+
+		expect(textObject.Text).toBe("local y = 2")
+		const labelShowsNewText = waitUntil(function()
+			const lineLabel = getLineLabel(textObject, 1)
+			return lineLabel ~= nil and string.find(lineLabel.Text, "y", 1, true) ~= nil
+		end)
+		expect(labelShowsNewText).toBe(true)
+	end)
+
+	it("keeps text written just before setTokenColors in the same thread", function()
+		const savedKeyword = Highlighter.getTokenColor("keyword")
+		const textObject = makeTextObject("local x = 1", "TextBox")
+		Highlighter.highlight({ textObject = textObject })
+
+		textObject.Text = "local y = 2"
+		Highlighter.setTokenColors({ keyword = Color3.fromRGB(200, 10, 10) })
+
+		task.wait()
+		task.wait()
+		Highlighter.setTokenColors({ keyword = savedKeyword })
+
+		expect(textObject.Text).toBe("local y = 2")
+	end)
+
+	-- Control: the same sequence with a yield in between lets the Text
+	-- handler update the cache first, so this passes with or without the fix.
+	-- If this one fails too, the problem is somewhere else.
+	it("keeps text written before a refresh when the handler ran first", function()
+		const textObject = makeTextObject("local x = 1", "TextBox")
+		Highlighter.highlight({ textObject = textObject })
+
+		textObject.Text = "local y = 2"
+		task.wait()
+		Highlighter.refresh()
+		task.wait()
+
+		expect(textObject.Text).toBe("local y = 2")
 	end)
 end)
