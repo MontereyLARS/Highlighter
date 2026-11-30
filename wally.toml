@@ -10,5 +10,5 @@ include = ["src", "src/**", "wally.toml", "wally.lock", "default.project.json"]
 exclude = ["**"]
 
 [dev-dependencies]
-Jest = "jsdotlua/jest@3.10.0"
-JestGlobals = "jsdotlua/jest-globals@3.10.0"
+Jest = "jsdotlua/jest@=3.10.0"
+JestGlobals = "jsdotlua/jest-globals@=3.10.0"
