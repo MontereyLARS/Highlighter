@@ -12,5 +12,5 @@ fi
 # through the built test place rather than the checked-in sourcemap.
 selene src tests scripts
 stylua --check src tests scripts
-luau-lsp analyze --sourcemap sourcemap.json --defs .vscode/globalTypes.PluginSecurity.d.luau --flag:LuauSolverV2=true src
-luau-lsp analyze --sourcemap sourcemap.json --defs .vscode/globalTypes.PluginSecurity.d.luau src
+luau-lsp analyze --sourcemap sourcemap.json --settings .vscode/settings.json --defs .vscode/globalTypes.PluginSecurity.d.luau --flag:LuauSolverV2=true src
+luau-lsp analyze --sourcemap sourcemap.json --settings .vscode/settings.json --defs .vscode/globalTypes.PluginSecurity.d.luau src

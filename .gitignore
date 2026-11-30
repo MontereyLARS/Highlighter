@@ -5,13 +5,15 @@
 /*.rbxmx
 
 # Wally packages
-/Packages
 /DevPackages
 
 # Roblox Studio lock files
 /*.rbxlx.lock
 /*.rbxl.lock
 
+sourcemap.json
+
 # Tooling files
 .vscode/*
+!.vscode/settings.json
 .claude/*

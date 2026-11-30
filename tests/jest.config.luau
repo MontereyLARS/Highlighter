@@ -3,7 +3,6 @@ return {
 		"**/*.(spec|test)",
 	},
 	testPathIgnorePatterns = {
-		"Packages",
 		"DevPackages",
 	},
 }
