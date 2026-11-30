@@ -574,7 +574,8 @@ describe("incremental rescans", function()
 			return "two labels share a line name"
 		end
 		for lineNumber, lineLabel in labels do
-			if referenceLabels[lineNumber] == nil and lineLabel.Text ~= "" then
+			const referenceLabel: TextLabel? = referenceLabels[lineNumber]
+			if referenceLabel == nil and lineLabel.Text ~= "" then
 				return `line {lineNumber} past the end still reads {lineLabel.Text}`
 			end
 		end
@@ -601,7 +602,8 @@ describe("incremental rescans", function()
 			mismatch ..= ` after editing to:\n{newSource}`
 		end
 		expect(mismatch).toBe(nil)
-		reference.Parent:Destroy()
+		const referenceGui = reference.Parent :: Instance
+		referenceGui:Destroy()
 	end
 
 	it("moves labels with their lines when an edit adds or removes lines", function()
