@@ -276,11 +276,6 @@ const function populateLabels(props: types.HighlightProps)
 	const previousSrc = data.Text
 	const previousLineCount = data.LineCount
 
-	-- Every cache updates before the Text write below, because under
-	-- immediate signal behavior that write re-enters populate through the
-	-- Text connection synchronously, and the nested call must find a fully
-	-- updated cache so its early return fires instead of rebuilding the
-	-- same lines a second time.
 	data.Text = src
 
 	-- The navigator's token cache belongs to the lexer that filled it, so a
@@ -298,10 +293,15 @@ const function populateLabels(props: types.HighlightProps)
 
 	-- Luau cannot assign properties through a union of instance types, so writes
 	-- go through this narrowed alias. TextBox shares every property written here.
+	-- The textObject text always matches the normalized source, and each exit
+	-- below writes it as its very last step. Under immediate signal behavior
+	-- that write runs the Text handler, and with it a nested populate, before
+	-- it returns. Only a finished build, with the folder healed, the labels
+	-- moved, and every cache current, lets the nested call take its early
+	-- return. A write any earlier let a nested call rebuild a healed folder
+	-- from scratch, after which this call moved the fresh labels a second time
+	-- from its stale idea of the previous source.
 	const writableTextObject = textObject :: TextLabel
-
-	-- The textObject text always matches the normalized source.
-	writableTextObject.Text = src
 
 	-- Empty sources blank the existing labels and skip the lexer entirely.
 	-- The navigator resets too, since the blanked labels no longer reflect
@@ -312,6 +312,7 @@ const function populateLabels(props: types.HighlightProps)
 		end
 		blankLabelsFrom(data, 1)
 		data.LineCount = 0
+		writableTextObject.Text = src
 		return
 	end
 
@@ -502,6 +503,8 @@ const function populateLabels(props: types.HighlightProps)
 	-- so they can be reused when the source grows again. Line geometry never
 	-- depends on the line count, so nothing needs realigning here.
 	blankLabelsFrom(data, lastLine + 1)
+
+	writableTextObject.Text = src
 end
 
 --[[
@@ -549,9 +552,19 @@ function Labels.highlight(props: types.HighlightProps): () -> ()
 
 	-- The cleanup handler releases everything this highlight created. The
 	-- label folder resolves here rather than capturing one, since populate
-	-- rebuilds the folder whenever it goes missing.
+	-- rebuilds the folder whenever it goes missing. Only the first call does
+	-- anything. A repeat call, like a janitor running after a manual cleanup,
+	-- would otherwise find a newer highlight of the same textObject under the
+	-- shared keys and tear down its labels and state while its connections
+	-- lived on.
 	const connections: { [string]: RBXScriptConnection } = {}
+	local cleanedUp = false
 	const function cleanup()
+		if cleanedUp then
+			return
+		end
+		cleanedUp = true
+
 		const lineFolder = textObject:FindFirstChild("SyntaxHighlights")
 		if lineFolder ~= nil then
 			lineFolder:Destroy()

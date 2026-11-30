@@ -917,6 +917,73 @@ describe("incremental rescans", function()
 		expect(healed).toBe(true)
 	end)
 
+	-- Populate writes the normalized source back to the textObject, and under
+	-- immediate signal behavior that write runs the Text handler before it
+	-- returns. These three only fail there, which is why the suite also runs
+	-- in an immediate signal place.
+	it("moves lines into a healed folder once when normalizing rewrites the text", function()
+		const textObject = makeTextObject("a\nb", "TextBox")
+		Highlighter.highlight({ textObject = textObject })
+
+		const folder = textObject:FindFirstChild("SyntaxHighlights") :: Instance
+		folder:Destroy()
+
+		-- The tab normalizes away, so the Text write fires while the folder
+		-- is still missing, and the added line moves the lines after it.
+		expectEditMatchesFullRescan(textObject, "x\t\na\nb")
+	end)
+
+	it("moves lines into a healed folder once when a src prop rewrites the text", function()
+		const textObject = makeTextObject("")
+		Highlighter.highlight({ textObject = textObject, src = "a\nb" })
+
+		const folder = textObject:FindFirstChild("SyntaxHighlights") :: Instance
+		folder:Destroy()
+
+		-- No normalization here, since the src prop alone differs from the
+		-- text the object holds.
+		Highlighter.highlight({ textObject = textObject, src = "x\na\nb" })
+
+		const reference = makeTextObject("x\na\nb")
+		Highlighter.highlight({
+			textObject = reference,
+			lexer = { scan = Highlighter.defaultLexer.scan, scanEach = Highlighter.defaultLexer.scanEach },
+		})
+		local mismatch: string? = nil
+		waitUntil(function()
+			mismatch = labelMismatch(textObject, reference)
+			return mismatch == nil
+		end, 1)
+		expect(mismatch).toBe(nil)
+	end)
+
+	it("keeps every cached line through later edits after healing a folder", function()
+		const LogService = game:GetService("LogService")
+		const handlerErrors: { string } = {}
+		const logConnection = LogService.MessageOut:Connect(function(message: string, messageType: Enum.MessageType)
+			if messageType == Enum.MessageType.MessageError then
+				table.insert(handlerErrors, message)
+			end
+		end)
+
+		const blankLines = string.rep("\n", 10)
+		const textObject = makeTextObject(blankLines .. "l\n", "TextBox")
+		Highlighter.highlight({ textObject = textObject })
+
+		const folder = textObject:FindFirstChild("SyntaxHighlights") :: Instance
+		folder:Destroy()
+
+		-- The carriage return normalizes away into a healed folder, which used
+		-- to leave a hole in the line cache. The next edit carries the line
+		-- past it over, and carrying the hole wrote nil into a label.
+		expectEditMatchesFullRescan(textObject, blankLines .. "(a, b)\n\r\n")
+		expectEditMatchesFullRescan(textObject, "(a, b)\n\n")
+
+		task.wait()
+		logConnection:Disconnect()
+		expect(handlerErrors).toEqual({})
+	end)
+
 	it("refills lines blanked by an empty source", function()
 		const textObject = makeTextObject("local a = 1\nprint(1)")
 		Highlighter.highlight({ textObject = textObject })
@@ -962,6 +1029,25 @@ describe("cleanup", function()
 		textObject.Text = "print(1)"
 		task.wait()
 		expect(textObject:FindFirstChild("SyntaxHighlights")).toBe(nil)
+	end)
+
+	it("ignores a repeat call once a newer highlight tracks the textObject", function()
+		const textObject = makeTextObject("local x = 1")
+		const staleCleanup = Highlighter.highlight({ textObject = textObject })
+		staleCleanup()
+		Highlighter.highlight({ textObject = textObject })
+
+		-- A second call to the first highlight's cleanup, like a janitor
+		-- running after a manual cleanup, must leave the newer highlight's
+		-- labels and connections alone.
+		staleCleanup()
+		expect(textObject:FindFirstChild("SyntaxHighlights") ~= nil).toBe(true)
+
+		textObject.Text = "print(1)"
+		const updated = waitUntil(function()
+			return lineHasColor(textObject, 1, Highlighter.getTokenColor("builtin"))
+		end)
+		expect(updated).toBe(true)
 	end)
 
 	it("cleans up when the textObject leaves the tree", function()

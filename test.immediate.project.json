@@ -1,0 +1,41 @@
+{
+	"name": "HighlighterTestImmediate",
+	"tree": {
+		"$className": "DataModel",
+
+		"Workspace": {
+			"$className": "Workspace",
+			"$properties": {
+				"SignalBehavior": "Immediate"
+			}
+		},
+
+		"ReplicatedStorage": {
+			"$className": "ReplicatedStorage",
+
+			"DevPackages": {
+				"$path": "DevPackages"
+			},
+
+			"Packages": {
+				"$className": "Folder",
+
+				"Highlighter": {
+					"$path": "src"
+				}
+			},
+
+			"TestProject": {
+				"$path": "tests"
+			}
+		},
+
+		"ServerScriptService": {
+			"$className": "ServerScriptService",
+
+			"run-tests": {
+				"$path": "scripts/run-tests.server.luau"
+			}
+		}
+	}
+}

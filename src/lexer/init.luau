@@ -286,6 +286,20 @@ const function scanSource(
 	end
 
 	--[[
+		Records that a search read every remaining byte without finding what
+		it looked for. Coming up empty depended on the source ending where it
+		does, since text appended later could hold the missing closer, so the
+		end counts as read too, one past the last byte, the same way skipSpace
+		records stopping at the end. Recording only the last byte would let a
+		restart snapshot vouch for the empty search after an append.
+	]]
+	const function readThroughEnd()
+		if size + 1 > maxRead then
+			maxRead = size + 1
+		end
+	end
+
+	--[[
 		Reads a dotted identifier chain starting at the given position and
 		returns the position after it, or nil when no identifier starts
 		there. Used only for lookahead, so it never consumes input.
@@ -365,10 +379,7 @@ const function scanSource(
 				const closer = "]" .. string.rep("=", level) .. "]"
 				const _, finish = string.find(source, closer, position + 2 + level + 2, true)
 				if finish == nil then
-					-- The failed search read every remaining byte.
-					if size > maxRead then
-						maxRead = size
-					end
+					readThroughEnd()
 					return nil
 				end
 				if finish > maxRead then
@@ -378,9 +389,7 @@ const function scanSource(
 			else
 				const newlineAt = string.find(source, "\n", position + 2, true)
 				if newlineAt == nil then
-					if size > maxRead then
-						maxRead = size
-					end
+					readThroughEnd()
 					return nil
 				end
 				if newlineAt > maxRead then
@@ -1060,9 +1069,7 @@ const function scanSource(
 			-- The failed search read every remaining byte looking for the
 			-- closer, so the whole source counts as lookahead.
 			index = size + 1
-			if size > maxRead then
-				maxRead = size
-			end
+			readThroughEnd()
 		end
 		const text = string.sub(source, start, index - 1)
 		emit(kind, text)

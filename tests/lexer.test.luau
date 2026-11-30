@@ -1164,6 +1164,38 @@ describe("hotswap reuse", function()
 		expectHotswapMatchesFresh("o: --a\n-5\nz", "o: --a\n--\nz")
 	end)
 
+	it("re-reads a lookahead that ran into the end of the source", function()
+		-- An unfinished comment at the end hides whatever follows it, so each
+		-- lookahead's answer here depended on the source ending where it did.
+		-- Appending text finishes the comment and exposes call arguments, an
+		-- annotation, a union member, or an assignment, so reuse must not
+		-- trust a decision the old end made.
+		expectHotswapMatchesFresh("x = f --[[ c", "x = f --[[ c]](x)")
+		expectHotswapMatchesFresh('game:GetService("X"): --[[\nnote ', 'game:GetService("X"): --[[\nnote ]]tr')
+		expectHotswapMatchesFresh("x = y :: number\n-- c", "x = y :: number\n-- c\n| string")
+		expectHotswapMatchesFresh("type --[[ c", "type --[[ c ]] = 1")
+	end)
+
+	it("matches a fresh scan at every keystroke typed past an unfinished comment", function()
+		-- Every keystroke hotswaps the same navigator, so a watermark that
+		-- missed the end of the source would ride along on the kept token and
+		-- vouch for it again on each later swap.
+		const keystrokes = { "x = f --[[ c", "x = f --[[ c]", "x = f --[[ c]]", "x = f --[[ c]](" }
+		const nav = Lexer.navigator()
+		nav:SetSource(keystrokes[1])
+		drain(nav)
+		for step = 2, #keystrokes do
+			nav:HotswapSource(keystrokes[step])
+			const fresh = Lexer.navigator()
+			fresh:SetSource(keystrokes[step])
+
+			const swappedKinds, swappedContents = drain(nav)
+			const freshKinds, freshContents = drain(fresh)
+			expect(swappedContents).toEqual(freshContents)
+			expect(swappedKinds).toEqual(freshKinds)
+		end
+	end)
+
 	it("restores the open bracket kinds across the resume seam", function()
 		const body = string.rep("local x = math.floor(y) + 1\n", 30)
 		expectHotswapMatchesFresh(
