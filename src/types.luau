@@ -47,13 +47,19 @@ export type BuildRichTextLinesProps = {
 -- scan iterator's convention where the second value only matters while the
 -- first is non-nil. A lexer may return a richer navigator (the built-in one
 -- also carries Peek), but populate only requires these five methods and
--- falls back to plain scanning when any of them is missing.
+-- falls back to plain scanning when any of them is missing. RejoinTail is
+-- optional. When present, it scans ahead until the latest hotswap's scan
+-- rejoins the previous source's tokens past the edit, and returns the byte
+-- of the current source where they begin, or nil when it never rejoins.
+-- Populate then carries every line from there on over from the previous
+-- build instead of rebuilding it.
 export type TokenNavigator = {
 	SetSource: (self: TokenNavigator, sourceString: string) -> (),
 	HotswapSource: (self: TokenNavigator, sourceString: string) -> number,
 	SeekToByte: (self: TokenNavigator, position: number) -> number,
 	Next: (self: TokenNavigator) -> (string?, string),
 	Destroy: (self: TokenNavigator) -> (),
+	RejoinTail: ((self: TokenNavigator) -> number?)?,
 }
 
 export type Lexer = {
@@ -63,6 +69,8 @@ export type Lexer = {
 }
 
 export type LabelingInfo = {
+	-- The height of one line of text, which is also the distance from one
+	-- line's top to the next.
 	textHeight: number,
 	innerAbsoluteSize: Vector2,
 	textColor: Color3,
@@ -81,6 +89,28 @@ export type ObjectData = {
 	-- the lexer offers a navigator factory whose result carries the full
 	-- TokenNavigator contract.
 	Navigator: TokenNavigator?,
+	-- How many lines Text holds, which is how many rich lines the latest
+	-- build left in RichLines. An empty source counts zero, since it has no
+	-- labels for an edit to move.
+	LineCount: number,
+	-- The measured line height and the text settings it was measured for,
+	-- or nil until a measurement succeeds.
+	LineMetrics: LineMetrics?,
+	-- The hidden label the line height is measured through, which lives in
+	-- the label folder.
+	Probe: TextLabel?,
+	-- The line height and inner height every label was last aligned to, so
+	-- an alignment pass with nothing new to apply can skip its writes. Nil
+	-- means the labels may not all agree and the next pass writes them all.
+	AlignedTextHeight: number?,
+	AlignedInnerHeight: number?,
+}
+
+export type LineMetrics = {
+	font: Font,
+	textSize: number,
+	lineHeight: number,
+	height: number,
 }
 
 return nil

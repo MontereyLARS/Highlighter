@@ -130,6 +130,69 @@ describe("highlight", function()
 		expect(labels[1].Size.Y.Offset > 0).toBe(true)
 	end)
 
+	--[[
+		Reads the textObject's own line pitch from the bounds of a two line
+		text in the same font and size, which stays well under the engine's
+		bounds cap.
+	]]
+	const function linePitch(textSize: number?): number
+		const sample = makeTextObject("local a = 1\nlocal b = 2")
+		sample.TextSize = textSize or sample.TextSize
+		return sample.TextBounds.Y / 2
+	end
+
+	it("stacks labels at the text's own line pitch", function()
+		const textObject = makeTextObject("local a = 1\nlocal b = 2\nlocal c = 3")
+		Highlighter.highlight({ textObject = textObject })
+
+		const pitch = linePitch()
+		const innerHeight = textObject.AbsoluteSize.Y
+		const labels = getLineLabels(textObject)
+		expect(math.abs(labels[3].Position.Y.Scale * innerHeight - 2 * pitch) < 0.01).toBe(true)
+		expect(labels[1].Size.Y.Offset).toBe(math.ceil(pitch))
+	end)
+
+	it("keeps the line pitch on sources taller than the engine's bounds cap", function()
+		-- The engine stops growing TextBounds somewhere under thirty thousand
+		-- pixels, so dividing the bounds by the line count would squash the
+		-- labels of a source this tall.
+		const textObject = makeTextObject(string.rep("local x = 1\n", 1999) .. "local x = 1")
+		Highlighter.highlight({ textObject = textObject })
+
+		const pitch = linePitch()
+		const innerHeight = textObject.AbsoluteSize.Y
+		const lastLabel = getLineLabels(textObject)[2000]
+		expect(math.abs(lastLabel.Position.Y.Scale * innerHeight - 1999 * pitch) < 0.5).toBe(true)
+	end)
+
+	it("keeps label geometry when the line count changes", function()
+		const textObject = makeTextObject("local a = 1\nlocal b = 2")
+		Highlighter.highlight({ textObject = textObject })
+		const secondPosition = getLineLabels(textObject)[2].Position
+
+		textObject.Text = "local a = 1\nlocal b = 2\nlocal c = 3\nlocal d = 4"
+		const grown = waitUntil(function()
+			return getLineLabel(textObject, 4) ~= nil
+		end)
+		expect(grown).toBe(true)
+		expect(getLineLabels(textObject)[2].Position).toEqual(secondPosition)
+	end)
+
+	it("resizes labels to a new text size", function()
+		const textObject = makeTextObject("local a = 1\nlocal b = 2")
+		Highlighter.highlight({ textObject = textObject })
+		const smallSize = getLineLabels(textObject)[1].Size.Y.Offset
+
+		textObject.TextSize = 32
+		const resized = waitUntil(function()
+			return getLineLabels(textObject)[1].Size.Y.Offset > smallSize
+		end)
+		expect(resized).toBe(true)
+		const pitch = linePitch(32)
+		const secondTop = getLineLabels(textObject)[2].Position.Y.Scale * textObject.AbsoluteSize.Y
+		expect(math.abs(secondTop - pitch) < 0.01).toBe(true)
+	end)
+
 	it("writes colored rich text into the line labels", function()
 		const textObject = makeTextObject("local x = 1")
 		Highlighter.highlight({ textObject = textObject })
@@ -239,6 +302,30 @@ describe("automatic updates", function()
 			return getLineLabel(textObject, 3) ~= nil
 		end)
 		expect(grown).toBe(true)
+	end)
+
+	it("lays out labels an edit adds the same as a fresh highlight", function()
+		const grownText = "local a = 1\nlocal b = 2\nlocal c = 3"
+		const edited = makeTextObject("local a = 1")
+		Highlighter.highlight({ textObject = edited })
+		edited.Text = grownText
+		const grown = waitUntil(function()
+			return getLineLabel(edited, 3) ~= nil
+		end)
+		expect(grown).toBe(true)
+
+		const fresh = makeTextObject(grownText)
+		Highlighter.highlight({ textObject = fresh })
+		task.wait()
+
+		const editedLabels = getLineLabels(edited)
+		const freshLabels = getLineLabels(fresh)
+		for lineNumber = 1, 3 do
+			expect(editedLabels[lineNumber].Size).toEqual(freshLabels[lineNumber].Size)
+			expect(editedLabels[lineNumber].Position).toEqual(freshLabels[lineNumber].Position)
+			expect(editedLabels[lineNumber].FontFace).toEqual(freshLabels[lineNumber].FontFace)
+			expect(editedLabels[lineNumber].TextSize).toBe(freshLabels[lineNumber].TextSize)
+		end
 	end)
 
 	it("blanks trailing labels for reuse instead of destroying them", function()
@@ -456,6 +543,194 @@ describe("incremental rescans", function()
 		end)
 		expect(matched).toBe(true)
 	end
+
+	--[[
+		Compares every line label of textObject against a reference object
+		showing the same text, returning a description of the first
+		difference or nil when they agree. Labels past the reference's last
+		line must be blank, and every label's name must match its slot.
+	]]
+	const function labelMismatch(textObject: Instance, reference: Instance): string?
+		const labels = getLineLabels(textObject)
+		const referenceLabels = getLineLabels(reference)
+		for lineNumber, referenceLabel in referenceLabels do
+			const lineLabel: TextLabel? = labels[lineNumber]
+			if lineLabel == nil then
+				return `line {lineNumber} has no label`
+			elseif lineLabel.Text ~= referenceLabel.Text then
+				return `line {lineNumber} reads {lineLabel.Text} instead of {referenceLabel.Text}`
+			elseif lineLabel.Position ~= referenceLabel.Position or lineLabel.Size ~= referenceLabel.Size then
+				return `line {lineNumber} sits at {lineLabel.Position} instead of {referenceLabel.Position}`
+			end
+		end
+		const folder = textObject:FindFirstChild("SyntaxHighlights") :: Instance
+		local named = 0
+		for _, child in folder:GetChildren() do
+			if string.match(child.Name, "^Line_%d+$") then
+				named += 1
+			end
+		end
+		if named ~= #labels then
+			return "two labels share a line name"
+		end
+		for lineNumber, lineLabel in labels do
+			if referenceLabels[lineNumber] == nil and lineLabel.Text ~= "" then
+				return `line {lineNumber} past the end still reads {lineLabel.Text}`
+			end
+		end
+		return nil
+	end
+
+	--[[
+		Edits textObject to newSource and waits for its labels to match a
+		fresh full rescan of newSource, failing with the first difference.
+	]]
+	const function expectEditMatchesFullRescan(textObject: TextLabel, newSource: string)
+		textObject.Text = newSource
+		const reference = makeTextObject(newSource)
+		Highlighter.highlight({
+			textObject = reference,
+			lexer = { scan = Highlighter.defaultLexer.scan, scanEach = Highlighter.defaultLexer.scanEach },
+		})
+		local mismatch: string? = nil
+		waitUntil(function()
+			mismatch = labelMismatch(textObject, reference)
+			return mismatch == nil
+		end, 1)
+		if mismatch ~= nil then
+			mismatch ..= ` after editing to:\n{newSource}`
+		end
+		expect(mismatch).toBe(nil)
+		reference.Parent:Destroy()
+	end
+
+	it("moves labels with their lines when an edit adds or removes lines", function()
+		const lines = {}
+		for lineNumber = 1, 12 do
+			lines[lineNumber] = `local v{lineNumber} = {lineNumber}`
+		end
+		const textObject = makeTextObject(table.concat(lines, "\n"))
+		Highlighter.highlight({ textObject = textObject })
+		const before = getLineLabels(textObject)
+		const tenth = before[10]
+		const tenthText = tenth.Text
+		local writes = 0
+		tenth:GetPropertyChangedSignal("Text"):Connect(function()
+			writes += 1
+		end)
+
+		table.insert(lines, 3, "print(1)")
+		table.insert(lines, 3, "print(2)")
+		expectEditMatchesFullRescan(textObject, table.concat(lines, "\n"))
+
+		-- The tenth line's label followed it to line twelve with its text
+		-- untouched rather than being rewritten with another line's text.
+		const after = getLineLabels(textObject)
+		expect(after[12]).toBe(tenth)
+		expect(tenth.Text).toBe(tenthText)
+		expect(writes).toBe(0)
+
+		table.remove(lines, 1)
+		table.remove(lines, 1)
+		table.remove(lines, 1)
+		expectEditMatchesFullRescan(textObject, table.concat(lines, "\n"))
+		expect(getLineLabels(textObject)[9]).toBe(tenth)
+		expect(writes).toBe(0)
+	end)
+
+	it("carries lines past the edit over without rebuilding them", function()
+		const body = {}
+		for lineNumber = 1, 30 do
+			body[lineNumber] = `local name{lineNumber} = math.floor({lineNumber} * 2)`
+		end
+		const tail = table.concat(body, "\n")
+		const textObject = makeTextObject("local head = 1\n" .. tail)
+		Highlighter.highlight({ textObject = textObject })
+
+		const newSource = "local head = 2\nlocal more = 3\n" .. tail
+		const sanitized = recordSanitizedContents(function()
+			textObject.Text = newSource
+			task.wait()
+		end)
+
+		-- Only the lines around the edit pass through the builder, never the
+		-- carried lines far below it.
+		local sawCarriedLine = false
+		for _, text in sanitized do
+			if string.find(text, "name20", 1, true) ~= nil then
+				sawCarriedLine = true
+			end
+		end
+		expect(#sanitized > 0).toBe(true)
+		expect(sawCarriedLine).toBe(false)
+		expectEditMatchesFullRescan(textObject, newSource)
+	end)
+
+	it("heals a destroyed label among the carried lines", function()
+		const body = string.rep("local x = math.floor(1)\n", 20)
+		const textObject = makeTextObject("local head = 1\n" .. body)
+		Highlighter.highlight({ textObject = textObject })
+		const expected = getLineLabels(textObject)[15].Text
+		getLineLabels(textObject)[15]:Destroy()
+
+		expectEditMatchesFullRescan(textObject, "local head = 2\n" .. body)
+		expect(getLineLabels(textObject)[15].Text).toBe(expected)
+	end)
+
+	it("matches a full rescan across a long run of random edits", function()
+		const random = Random.new(4242)
+		const pieces = {
+			"\n",
+			"\n\n",
+			"x",
+			"local extra = 1\n",
+			"print(`{value}`)\n",
+			"--[[",
+			"]]",
+			"--",
+			'"',
+			"`",
+			"{",
+			"}",
+			"function f(a: number)\n",
+			"end\n",
+			"type T = { a: number }\n",
+			"[[",
+			"local multi = [[\nline\n]]\n",
+		}
+		local source = string.rep(
+			"local value = math.floor(input * 2) -- note\n"
+				.. "export type Entry = { name: string, score: number? }\n"
+				.. "local message = `{value} at {os.clock()}`\n"
+				.. "local function scoreFor(entry: Entry): number\n"
+				.. "    return entry.score or 0\n"
+				.. "end\n",
+			4
+		)
+		const textObject = makeTextObject(source)
+		Highlighter.highlight({ textObject = textObject })
+		for _ = 1, 40 do
+			const at = random:NextInteger(1, #source + 1)
+			const roll = random:NextNumber()
+			if roll < 0.5 then
+				const piece = pieces[random:NextInteger(1, #pieces)]
+				source = string.sub(source, 1, at - 1) .. piece .. string.sub(source, at)
+			elseif roll < 0.8 then
+				const finish = math.min(#source, at + random:NextInteger(0, 30))
+				source = string.sub(source, 1, at - 1) .. string.sub(source, finish + 1)
+			else
+				-- Duplicating a run of whole lines shifts many lines at once.
+				const lineStart = string.find(source, "\n", at, true)
+				if lineStart ~= nil then
+					const lineEnd = string.find(source, "\n", lineStart + 1, true) or #source
+					source = string.sub(source, 1, lineEnd)
+						.. string.sub(source, lineStart + 1, lineEnd)
+						.. string.sub(source, lineEnd + 1)
+				end
+			end
+			expectEditMatchesFullRescan(textObject, source)
+		end
+	end)
 
 	it("resumes the scan mid source when text is edited at the end", function()
 		const body = "local a = 1\nlocal b = 2\nlocal c = 3\n"

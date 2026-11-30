@@ -37,38 +37,105 @@ const function getInnerAbsoluteSize(textObject: types.TextObject): Vector2
 	end
 end
 
+-- The probe lays out two lines, so the line height it reports is the
+-- distance from one line's top to the next rather than one line's extent.
+const PROBE_NAME = "LineHeightProbe"
+const PROBE_TEXT = "M\nM"
+const PROBE_LINES = 2
+
+-- Assigned below, once the probe measurement it depends on exists, since
+-- the probe's bounds connection realigns through it.
+local alignLabels: (textObject: types.TextObject) -> ()
+
 --[[
-	Grabs the text bounds of the given textObject. The engine computes bounds
+	Measures the height one line of the textObject's text takes, so the
+	labels can stack at exactly the textObject's own line pitch. The textObject's
+	own bounds cannot give this for large sources, because the engine caps
+	TextBounds and a capped height divided by the line count shrinks every
+	line, and reading them right after a Text write also forces a full
+	synchronous layout. A hidden probe label in the label folder lays out two
+	lines in the same font, size, and line height instead, and the result is
+	cached until one of those settings changes. The engine computes bounds
 	asynchronously, so they can briefly read as zero or NaN. Rather than
-	yielding here, invalid bounds fall back to an estimate from TextSize, and
-	the TextBounds property connection realigns the labels once the engine
-	reports real values. Never yielding also keeps label population atomic, so
-	rapid text changes cannot interleave their label writes.
+	yielding, an invalid measurement falls back to an estimate from TextSize
+	without caching it, and the probe's bounds connection realigns the labels
+	once the engine reports real values. Never yielding also keeps label
+	population atomic, so rapid text changes cannot interleave their writes.
 ]]
-const function getTextBounds(textObject: types.TextObject, numLines: number): Vector2
-	if textObject.ContentText == "" then
-		return Vector2.zero
+const function measureLineHeight(textObject: types.TextObject, data: types.ObjectData): number
+	const font = textObject.FontFace
+	const textSize = textObject.TextSize
+	const lineHeight = textObject.LineHeight
+	const metrics = data.LineMetrics
+	if
+		metrics ~= nil
+		and metrics.font == font
+		and metrics.textSize == textSize
+		and metrics.lineHeight == lineHeight
+	then
+		return metrics.height
 	end
 
-	const textBounds = textObject.TextBounds
-	if (textBounds.Y ~= textBounds.Y) or (textBounds.Y < 1) then
-		return Vector2.new(0, (textObject.TextSize * textObject.LineHeight) * numLines)
+	const estimate = textSize * lineHeight
+	const lineFolder = textObject:FindFirstChild("SyntaxHighlights")
+	if lineFolder == nil then
+		return estimate
 	end
-	return textBounds
+
+	-- The annotation widens the field back to optional for the check, and
+	-- a probe destroyed along with an old folder counts as missing.
+	local probe: TextLabel? = data.Probe
+	if probe == nil or probe.Parent ~= lineFolder then
+		const newProbe = Instance.new("TextLabel")
+		newProbe.Name = PROBE_NAME
+		newProbe.AutoLocalize = false
+		newProbe.RichText = false
+		newProbe.BackgroundTransparency = 1
+		newProbe.TextTransparency = 1
+		newProbe.Size = UDim2.fromScale(1, 0)
+		newProbe.Text = PROBE_TEXT
+		newProbe.FontFace = font
+		newProbe.TextSize = textSize
+		newProbe.LineHeight = lineHeight
+		-- Bounds that arrive late, like when the font finishes loading,
+		-- invalidate the measurement and realign against the real one.
+		newProbe:GetPropertyChangedSignal("TextBounds"):Connect(function()
+			data.LineMetrics = nil
+			alignLabels(textObject)
+		end)
+		newProbe.Parent = lineFolder
+		data.Probe = newProbe
+		probe = newProbe
+	end
+	-- The rebind narrows the probe, which the solvers do not track through
+	-- the branch above.
+	const measuring = probe :: TextLabel
+	measuring.FontFace = font
+	measuring.TextSize = textSize
+	measuring.LineHeight = lineHeight
+
+	const bounds = measuring.TextBounds
+	if bounds.Y ~= bounds.Y or bounds.Y < 1 then
+		return estimate
+	end
+	const height = bounds.Y / PROBE_LINES
+	data.LineMetrics = {
+		font = font,
+		textSize = textSize,
+		lineHeight = lineHeight,
+		height = height,
+	}
+	return height
 end
 
 --[[
-	Gathers the info that is needed in order to set up a line label. The
-	caller passes the textObject's data in, so this always succeeds.
+	Gathers the info that is needed in order to set up a line label. Line
+	geometry depends only on the line height and the inner height, never on
+	how many lines the source holds, so labels keep their positions when
+	lines come and go above or below them.
 ]]
 const function getLabelingInfo(textObject: types.TextObject, data: types.ObjectData): types.LabelingInfo
-	-- One rich line builds per source line, so the cache length is the line
-	-- count and the alignment path never rescans the source. Empty sources
-	-- keep a floor of one line.
-	const numLines = math.max(#data.RichLines, 1)
-
-	const textBounds = getTextBounds(textObject, numLines)
-	const textHeight = textBounds.Y / numLines
+	const textHeight = measureLineHeight(textObject, data)
 
 	return {
 		textHeight = textHeight,
@@ -94,21 +161,45 @@ const function getLabelPosition(labelingInfo: types.LabelingInfo, lineNumber: nu
 end
 
 --[[
+	Records that a label was just placed with the given labeling info. When
+	the info differs from what the labels were last aligned to, the labels
+	no longer all agree, so the next alignment pass has to write every one.
+]]
+const function notePlacement(data: types.ObjectData, labelingInfo: types.LabelingInfo)
+	if
+		data.AlignedTextHeight ~= labelingInfo.textHeight
+		or data.AlignedInnerHeight ~= labelingInfo.innerAbsoluteSize.Y
+	then
+		data.AlignedTextHeight = nil
+		data.AlignedInnerHeight = nil
+	end
+end
+
+--[[
 	Sizes and positions the line labels against the textObject's geometry.
 	Style properties stay untouched here because geometry events fire far
-	more often than the font, size, or theme actually changes.
+	more often than the font, size, or theme actually changes. Bounds change
+	on most keystrokes that touch the longest line or the line count, so a
+	pass whose line height and inner height match what every label already
+	has skips its writes.
 ]]
-const function alignLabels(textObject: types.TextObject)
+alignLabels = function(textObject: types.TextObject)
 	const data = textObjectData[textObject]
-	if data == nil then
+	if data == nil or next(data.Labels) == nil then
 		return
 	end
 
 	const labelingInfo = getLabelingInfo(textObject, data)
+	const innerHeight = labelingInfo.innerAbsoluteSize.Y
+	if data.AlignedTextHeight == labelingInfo.textHeight and data.AlignedInnerHeight == innerHeight then
+		return
+	end
 	for lineNumber, lineLabel in data.Labels do
 		lineLabel.Size = labelingInfo.labelSize
 		lineLabel.Position = getLabelPosition(labelingInfo, lineNumber)
 	end
+	data.AlignedTextHeight = labelingInfo.textHeight
+	data.AlignedInnerHeight = innerHeight
 end
 
 --[[
@@ -207,6 +298,11 @@ const function populateLabels(props: types.HighlightProps)
 	const lineLabels = data.Labels
 	const richLines = data.RichLines
 
+	-- The previous build's source and line count, which tell how the edit
+	-- moved the lines the existing labels show.
+	const previousSrc = data.Text
+	const previousLineCount = data.LineCount
+
 	-- Every cache updates before the Text write below, because under
 	-- immediate signal behavior that write re-enters populate through the
 	-- Text connection synchronously, and the nested call must find a fully
@@ -242,6 +338,7 @@ const function populateLabels(props: types.HighlightProps)
 			data.Navigator:SetSource("")
 		end
 		blankLabelsFrom(data, 1)
+		data.LineCount = 0
 		return
 	end
 
@@ -266,17 +363,24 @@ const function populateLabels(props: types.HighlightProps)
 		canSkipLines = false
 	end
 
-	const labelingInfo = getLabelingInfo(textObject, data)
-	-- The line count the labeling info was sized against, so a rebuild that
-	-- changes it can realign every label against the new count below.
-	const alignedLineCount = math.max(#richLines, 1)
-
 	-- A force update distrusts every cached line, and clearing the cache is
-	-- what makes the diff below write each one. The clear sits after the
-	-- labeling info read so the line count sizing new labels still reflects
-	-- the previous build.
+	-- what makes the diff below write each one.
 	if forceUpdate then
 		table.clear(richLines)
+	end
+
+	-- The labeling info only feeds labels that get placed, which most
+	-- keystrokes never do, so it gathers on first use.
+	local labelingInfo: types.LabelingInfo? = nil
+	const function getPlacementInfo(): types.LabelingInfo
+		const cached = labelingInfo
+		if cached ~= nil then
+			return cached
+		end
+		const info = getLabelingInfo(textObject, data)
+		notePlacement(data, info)
+		labelingInfo = info
+		return info
 	end
 
 	--[[
@@ -297,6 +401,7 @@ const function populateLabels(props: types.HighlightProps)
 		end
 		richLines[lineNumber] = nil
 
+		const info = getPlacementInfo()
 		const newLabel = Instance.new("TextLabel")
 		newLabel.Name = "Line_" .. lineNumber
 		newLabel.AutoLocalize = false
@@ -305,25 +410,83 @@ const function populateLabels(props: types.HighlightProps)
 		newLabel.Text = ""
 		newLabel.TextXAlignment = Enum.TextXAlignment.Left
 		newLabel.TextYAlignment = Enum.TextYAlignment.Top
-		newLabel.TextColor3 = labelingInfo.textColor
-		newLabel.FontFace = labelingInfo.textFont
-		newLabel.TextSize = labelingInfo.textSize
-		newLabel.Size = labelingInfo.labelSize
-		newLabel.Position = getLabelPosition(labelingInfo, lineNumber)
+		newLabel.TextColor3 = info.textColor
+		newLabel.FontFace = info.textFont
+		newLabel.TextSize = info.textSize
+		newLabel.Size = info.labelSize
+		newLabel.Position = getLabelPosition(info, lineNumber)
 
 		newLabel.Parent = lineFolder
 		lineLabels[lineNumber] = newLabel
 		return newLabel
 	end
 
+	-- An edit that adds or removes lines moves every line after it, and the
+	-- labels move with their lines, renamed and repositioned, so a moved
+	-- line keeps its rich text instead of rewriting it into the label that
+	-- now sits where it lands. The rebuild below still checks every line it
+	-- builds against the moved cache, so a moved line whose tokens the edit
+	-- did change still gets written. The shift is only worked out while the
+	-- existing labels are trusted.
+	local lineShift: RichText.LineShift? = nil
+	if canSkipLines and previousSrc ~= "" then
+		lineShift = RichText.lineShift(previousSrc, src, previousLineCount)
+	end
+	local lineCount = previousLineCount
+	if lineShift ~= nil then
+		const lineDelta = lineShift.lineDelta
+		lineCount = previousLineCount + lineDelta
+		if lineDelta ~= 0 then
+			const firstNew = lineShift.firstLine
+			const firstOld = firstNew - lineDelta
+			local moveFrom, moveTo
+			if lineDelta > 0 then
+				-- Spare labels past the old end, blank from an earlier
+				-- shrink, fill the gap the moved lines open up. Missing
+				-- spares leave holes there, which the rebuild fills, since
+				-- the gap holds the lines the edit inserted.
+				const spares = table.move(lineLabels, previousLineCount + 1, previousLineCount + lineDelta, 1, {})
+				table.move(lineLabels, firstOld, previousLineCount, firstNew)
+				table.move(richLines, firstOld, previousLineCount, firstNew)
+				table.move(spares, 1, lineDelta, firstOld, lineLabels)
+				for lineNumber = firstOld, firstNew - 1 do
+					richLines[lineNumber] = nil
+				end
+				moveFrom, moveTo = firstOld, lineCount
+			else
+				-- The labels of the removed lines go past the new end, where
+				-- the blanking below empties them for reuse.
+				const removed = -lineDelta
+				const displacedLabels = table.move(lineLabels, firstNew, firstOld - 1, 1, {})
+				const displacedLines = table.move(richLines, firstNew, firstOld - 1, 1, {})
+				table.move(lineLabels, firstOld, previousLineCount, firstNew)
+				table.move(richLines, firstOld, previousLineCount, firstNew)
+				table.move(displacedLabels, 1, removed, lineCount + 1, lineLabels)
+				table.move(displacedLines, 1, removed, lineCount + 1, richLines)
+				moveFrom, moveTo = firstNew, previousLineCount
+			end
+			const info = getPlacementInfo()
+			for lineNumber = moveFrom, moveTo do
+				const lineLabel: TextLabel? = lineLabels[lineNumber]
+				if lineLabel ~= nil then
+					lineLabel.Name = "Line_" .. lineNumber
+					lineLabel.Position = getLabelPosition(info, lineNumber)
+				end
+			end
+		end
+	end
+
 	-- Reading tokens through the navigator lets an edit reuse every cached
 	-- token the scanner proves untouched, so a keystroke near the end of the
-	-- source only pays to rescan and rebuild the tail lines. Hotswapping an
-	-- unchanged source keeps the whole cache, which is what force updates
-	-- from theme and customLang changes drain.
-	const tokens, startLine = RichText.resumeTokens(data.Navigator, src, canSkipLines)
+	-- source only pays to rescan and rebuild the tail lines. Past the edit,
+	-- the navigator rejoins the previous scan's tokens, and the lines from
+	-- the rejoin on carry over from the moved cache without rebuilding.
+	-- Hotswapping an unchanged source keeps the whole cache, which is what
+	-- force updates from theme and customLang changes drain.
+	const tokens, startLine, carriedLine =
+		RichText.resumeTokens(data.Navigator, src, canSkipLines, if lineShift ~= nil then lineShift.firstByte else nil)
 
-	const lastLine = RichText.buildLines({
+	local lastLine = RichText.buildLines({
 		src = src,
 		lexer = lexer,
 		tokens = tokens,
@@ -346,16 +509,26 @@ const function populateLabels(props: types.HighlightProps)
 		end,
 	})
 
-	-- Labels beyond the last source line are emptied rather than destroyed,
-	-- so they can be reused when the source grows again.
-	blankLabelsFrom(data, lastLine + 1)
-
-	-- Text changes only repopulate, and the bounds signal is not guaranteed
-	-- to fire after a line count change, so the labels realign here instead
-	-- of staying sized and positioned against the old count.
-	if lastLine ~= alignedLineCount then
-		alignLabels(textObject)
+	-- Carried lines already hold their rich text, so they only need a label
+	-- that is still alive. A label deleted from outside comes back holding
+	-- the cached text it missed.
+	if carriedLine ~= nil then
+		for lineNumber = carriedLine, lineCount do
+			const cachedText = richLines[lineNumber]
+			const lineLabel = getOrCreateLabel(lineNumber)
+			if richLines[lineNumber] == nil then
+				richLines[lineNumber] = cachedText
+				lineLabel.Text = cachedText
+			end
+		end
+		lastLine = lineCount
 	end
+	data.LineCount = lastLine
+
+	-- Labels beyond the last source line are emptied rather than destroyed,
+	-- so they can be reused when the source grows again. Line geometry never
+	-- depends on the line count, so nothing needs realigning here.
+	blankLabelsFrom(data, lastLine + 1)
 end
 
 --[[
@@ -394,6 +567,11 @@ function Labels.highlight(props: types.HighlightProps): () -> ()
 		Lexer = nil,
 		CustomLang = props.customLang,
 		Navigator = nil,
+		LineCount = 0,
+		LineMetrics = nil,
+		Probe = nil,
+		AlignedTextHeight = nil,
+		AlignedInnerHeight = nil,
 	}
 	textObjectData[textObject] = data
 

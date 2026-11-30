@@ -1306,6 +1306,214 @@ describe("hotswap reuse", function()
 	end)
 end)
 
+--[[
+	Builds a navigator whose scans count every token they produce, so a test
+	can tell rejoined tokens, which no scan produced, from rescanned ones.
+]]
+const function navigatorWithTokenCount(): (any, { count: number })
+	const counter = { count = 0 }
+	const nav = Navigator.new(function(src: string, startIndex: number?, seed: any)
+		const iterate = Lexer.scanRestartable(src, startIndex, seed)
+		return function()
+			const kind, content, brackets, watermark = iterate()
+			if kind ~= nil then
+				counter.count += 1
+			end
+			return kind, content, brackets, watermark
+		end
+	end)
+	return nav, counter
+end
+
+--[[
+	Asserts the navigator's whole cache matches what a fresh scan of its
+	source caches. Kinds, contents, end offsets, and snapshot brackets must
+	match exactly. A rejoined watermark may only err on the high side, since
+	it is an upper bound on what the scan read, and it must exist exactly
+	where the fresh scan has one.
+]]
+const function expectCacheMatchesFresh(nav: any)
+	drain(nav)
+	const fresh = Lexer.navigator()
+	fresh:SetSource(nav.source)
+	drain(fresh)
+	-- The comparison runs in plain code and reports the first mismatch,
+	-- since an expectation per token would dominate long fuzz runs.
+	local mismatch: string? = nil
+	if nav.realIndex ~= fresh.realIndex then
+		mismatch = `token count {nav.realIndex} vs {fresh.realIndex}`
+	end
+	for tokenIndex = 1, fresh.realIndex do
+		if mismatch ~= nil then
+			break
+		end
+		const watermark = nav.restartWatermarks[tokenIndex]
+		const freshWatermark = fresh.restartWatermarks[tokenIndex]
+		if nav.tokenKinds[tokenIndex] ~= fresh.tokenKinds[tokenIndex] then
+			mismatch = `kind of token {tokenIndex}`
+		elseif nav.tokenContents[tokenIndex] ~= fresh.tokenContents[tokenIndex] then
+			mismatch = `content of token {tokenIndex}`
+		elseif nav.endOffsets[tokenIndex] ~= fresh.endOffsets[tokenIndex] then
+			mismatch = `end offset of token {tokenIndex}`
+		elseif nav.restartBrackets[tokenIndex] ~= fresh.restartBrackets[tokenIndex] then
+			mismatch = `snapshot brackets of token {tokenIndex}`
+		elseif (watermark == 0) ~= (freshWatermark == 0) or watermark < freshWatermark then
+			mismatch = `watermark of token {tokenIndex}: {watermark} vs {freshWatermark}`
+		end
+	end
+	if mismatch ~= nil then
+		mismatch ..= ` in source:\n{nav.source}`
+	end
+	expect(mismatch).toBe(nil)
+end
+
+describe("hotswap rejoin", function()
+	const BODY = string.rep("local value = math.floor(input * 2) -- note\nprint(`{value} done`)\n", 40)
+
+	it("rejoins the cached tail after a head edit instead of rescanning it", function()
+		const nav, counter = navigatorWithTokenCount()
+		nav:SetSource("local head = 1\n" .. BODY)
+		drain(nav)
+		const total = counter.count
+
+		counter.count = 0
+		expect(nav:HotswapSource("local head = 2\n" .. BODY)).toBe(0)
+		const rejoinStart = nav:RejoinTail()
+		expect(rejoinStart ~= nil).toBe(true)
+		expect(rejoinStart > 14).toBe(true)
+		expect(counter.count < 20).toBe(true)
+		expect(total > 500).toBe(true)
+
+		expectCacheMatchesFresh(nav)
+		expect(counter.count < 20).toBe(true)
+	end)
+
+	it("rejoins after an edit that adds and removes lines in the middle", function()
+		const half = math.floor(#BODY / 2)
+		const added = string.sub(BODY, 1, half) .. "\nlocal extra = {\n\t1,\n}\n" .. string.sub(BODY, half + 1)
+		const nav, counter = navigatorWithTokenCount()
+		nav:SetSource(BODY)
+		drain(nav)
+
+		counter.count = 0
+		nav:HotswapSource(added)
+		expect(nav:RejoinTail() ~= nil).toBe(true)
+		expect(counter.count < 40).toBe(true)
+		expectCacheMatchesFresh(nav)
+
+		counter.count = 0
+		nav:HotswapSource(BODY)
+		expect(nav:RejoinTail() ~= nil).toBe(true)
+		expect(counter.count < 40).toBe(true)
+		expectCacheMatchesFresh(nav)
+	end)
+
+	it("does not rejoin when the edit changes how the rest of the source lexes", function()
+		const nav = Lexer.navigator()
+		nav:SetSource("local a = 1\n" .. BODY)
+		drain(nav)
+
+		-- An unfinished long comment swallows the rest of the source.
+		nav:HotswapSource("--[[ local a = 1\n" .. BODY)
+		expect(nav:RejoinTail()).toBe(nil)
+		expectCacheMatchesFresh(nav)
+	end)
+
+	it("reports no rejoin for an identical swap or a swap with no shared tail", function()
+		const nav = Lexer.navigator()
+		nav:SetSource(BODY)
+		drain(nav)
+		nav:HotswapSource(BODY)
+		expect(nav:RejoinTail()).toBe(nil)
+
+		nav:HotswapSource(BODY .. "print(1)")
+		expect(nav:RejoinTail()).toBe(nil)
+		expectCacheMatchesFresh(nav)
+	end)
+
+	it("carries on the previous scan when it had not finished", function()
+		const nav = Lexer.navigator()
+		nav:SetSource("local head = 1\n" .. BODY)
+		for _ = 1, 40 do
+			nav:Next()
+		end
+		nav:HotswapSource("local head = 22\n" .. BODY)
+		expect(nav:RejoinTail() ~= nil).toBe(true)
+		expectCacheMatchesFresh(nav)
+	end)
+
+	it("matches a fresh scan across a long run of random edits", function()
+		const random = Random.new(1729)
+		const pieces = {
+			"\n",
+			"x",
+			" ",
+			"local y = 1\n",
+			"--[[",
+			"]]",
+			"--",
+			'"',
+			"'",
+			"`",
+			"{",
+			"}",
+			"(",
+			")",
+			":",
+			"::",
+			"type T = ",
+			"function f(a: number)\n",
+			"end\n",
+			"if a then b else c\n",
+			"[[",
+			"[=[",
+			"\\",
+			"<T>",
+			"->",
+			",",
+			"=",
+			".",
+		}
+		const base = string.rep(
+			"export type Entry<T> = { name: string, tags: { T } }\n"
+				.. "local function scoreFor(entry: Entry<number>): number\n"
+				.. "\treturn math.max(entry.score or 0, 1_000) -- [[ c ]]\n"
+				.. "end\n"
+				.. "local message = `{greeting} at {os.clock()}` .. [[raw\ntext]]\n"
+				.. "local t = { type = 1, print, read = function() return 1 end }\n",
+			6
+		)
+
+		for _, preScan in { -1, 0, 25 } do
+			const nav = Lexer.navigator()
+			local source = base
+			nav:SetSource(source)
+			drain(nav)
+			for _ = 1, 60 do
+				const at = random:NextInteger(1, #source + 1)
+				if random:NextNumber() < 0.6 then
+					const piece = pieces[random:NextInteger(1, #pieces)]
+					source = string.sub(source, 1, at - 1) .. piece .. string.sub(source, at)
+				else
+					const finish = math.min(#source, at + random:NextInteger(0, 12))
+					source = string.sub(source, 1, at - 1) .. string.sub(source, finish + 1)
+				end
+				nav:HotswapSource(source)
+				if preScan >= 0 then
+					-- A partial read leaves the scan unfinished, so the next
+					-- swap's tail carries a live iterator.
+					for _ = 1, preScan do
+						nav:Next()
+					end
+				else
+					expectCacheMatchesFresh(nav)
+				end
+			end
+			expectCacheMatchesFresh(nav)
+		end
+	end)
+end)
+
 describe("language tables", function()
 	it("exposes keywords, builtins, and libraries", function()
 		expect(Lexer.language).toBeDefined()

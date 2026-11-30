@@ -66,8 +66,9 @@ Highlighter.defaultLexer: Lexer
 
 The read-only built-in Luau lexer, used whenever props don't provide one. Assigning to `Highlighter.defaultLexer` is not supported, it is read-only.
 Its scanning flow is documented in [docs/lexer.md](docs/lexer.md).
-Its `navigator` factory is what lets `highlight` reuse cached tokens across edits, so typing near the end of a source only rescans and rebuilds the tail lines.
+Its `navigator` factory is what lets `highlight` reuse cached tokens across edits, so typing anywhere in a source only rescans and rebuilds the lines around the edit, while the lines after it carry over and move with their labels.
 A custom lexer without one still works and pays a full scan per update, and a navigator missing any part of the `TokenNavigator` contract is ignored the same way rather than crashing.
+`RejoinTail` is optional, and a navigator without it still reuses the tokens before each edit.
 
 ### Types
 
@@ -115,6 +116,7 @@ type TokenNavigator = {
     SeekToByte: (self: TokenNavigator, position: number) -> number,
     Next: (self: TokenNavigator) -> (string?, string),
     Destroy: (self: TokenNavigator) -> (),
+    RejoinTail: ((self: TokenNavigator) -> number?)?,
 }
 
 type Lexer = {

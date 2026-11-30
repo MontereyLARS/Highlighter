@@ -8,6 +8,9 @@
 	parent and forming a cycle. When the scan function reports restart
 	snapshots, HotswapSource keeps every cached token the edit provably left
 	untouched and resumes scanning from there instead of re-lexing everything.
+	The tokens after the edit are kept aside too, and the resumed scan rejoins
+	them as soon as it reaches a point where its state provably matches the
+	state the previous scan had at the same spot in the unchanged tail.
 ]]
 
 -- The scanner state a resumed scan needs beyond its start position. The
@@ -20,11 +23,48 @@ export type ScanSeed = {
 	previous3: string,
 }
 
-type ScanFunction = (src: string, startIndex: number?, seed: ScanSeed?) -> () -> (string?, string, string?, number?)
+type ScanIterator = () -> (string?, string, string?, number?)
 
--- How many bytes the common prefix measurement compares at a time before
--- falling back to single bytes inside the first chunk that differs.
+type ScanFunction = (src: string, startIndex: number?, seed: ScanSeed?) -> ScanIterator
+
+-- The previous source's cached tokens past the edit, held while the resumed
+-- scan looks for a point to rejoin them. Old token k sits at index
+-- k - offset of the arrays, which hold old tokens keptCount + 1 through
+-- last, while old tokens up to keptCount are the ones the cache kept. The
+-- end offsets and watermarks are in the previous source's byte positions.
+type Tail = {
+	kinds: { string },
+	contents: { string },
+	endOffsets: { number },
+	restartBrackets: { string },
+	restartWatermarks: { number },
+	offset: number,
+	keptCount: number,
+	last: number,
+	-- How far every byte of the shared suffix moved, new position minus old.
+	byteShift: number,
+	-- The first byte of the shared suffix in the current source. A rejoin
+	-- point has to lie inside it, since only there does the rest of the
+	-- current source match the rest of the previous one.
+	suffixStart: number,
+	-- The next old token whose end could match a new token's end.
+	cursor: number,
+	-- The previous scan's iterator when it had not finished, which carries
+	-- on past the cached tokens after a rejoin, along with the watermark
+	-- adjustment its own tokens were already getting.
+	iterator: ScanIterator?,
+	iteratorShift: number,
+	iteratorFloor: number,
+}
+
+-- How many bytes the common prefix and suffix measurements compare at a
+-- time before falling back to single bytes inside the first chunk that
+-- differs.
 const PREFIX_CHUNK = 256
+
+-- How many lexemes the scanner's history holds, which is how many tokens
+-- a rejoin compares on each side.
+const HISTORY_LENGTH = 3
 
 const Navigator = {}
 
@@ -33,7 +73,7 @@ const Navigator = {}
 	compare first so large untouched heads go quickly, then the first chunk
 	that differs walks byte by byte to the exact split point.
 ]]
-const function commonPrefixLength(a: string, b: string): number
+function Navigator.commonPrefixLength(a: string, b: string): number
 	const limit = math.min(#a, #b)
 	local matched = 0
 	while
@@ -49,6 +89,32 @@ const function commonPrefixLength(a: string, b: string): number
 end
 
 --[[
+	Measures the longest shared byte suffix of two strings that stays clear
+	of their shared prefix of the given length, so the prefix, the changed
+	middles, and the suffix always partition both strings. Chunks compare
+	from the end first, the same way the prefix measurement works.
+]]
+function Navigator.commonSuffixLength(a: string, b: string, prefixLength: number): number
+	const lengthA, lengthB = #a, #b
+	const limit = math.min(lengthA, lengthB) - prefixLength
+	local matched = 0
+	while
+		matched + PREFIX_CHUNK <= limit
+		and string.sub(a, lengthA - matched - PREFIX_CHUNK + 1, lengthA - matched)
+			== string.sub(b, lengthB - matched - PREFIX_CHUNK + 1, lengthB - matched)
+	do
+		matched += PREFIX_CHUNK
+	end
+	while matched < limit and string.byte(a, lengthA - matched) == string.byte(b, lengthB - matched) do
+		matched += 1
+	end
+	return matched
+end
+
+const commonPrefixLength = Navigator.commonPrefixLength
+const commonSuffixLength = Navigator.commonSuffixLength
+
+--[[
 	Builds a navigator that reads tokens through the given scan function.
 	Every method except Destroy closes over nav instead of reading through
 	self because the new solver types self generically there, which blocks
@@ -62,7 +128,14 @@ function Navigator.new(scan: ScanFunction)
 
 		realIndex = 0,
 		userIndex = 0,
-		scanThread = nil :: thread?,
+		-- The token iterator of the scan in progress, or nil once it ran out.
+		scanIterator = nil :: ScanIterator?,
+		-- An iterator carrying on the previous source's scan after a rejoin
+		-- reports watermarks in that source's byte positions, so the cache
+		-- shifts each real watermark by watermarkShift and raises it to at
+		-- least watermarkFloor. A fresh scan leaves both at zero.
+		watermarkShift = 0,
+		watermarkFloor = 0,
 
 		-- Token storage and restart bookkeeping live in parallel flat
 		-- arrays so appending a token allocates no per token table and the
@@ -81,52 +154,267 @@ function Navigator.new(scan: ScanFunction)
 		endOffsets = table.create(50) :: { number },
 		restartBrackets = table.create(50) :: { string },
 		restartWatermarks = table.create(50) :: { number },
+
+		-- The previous source's tokens past the latest edit, while the
+		-- resumed scan has neither rejoined them nor finished.
+		tail = nil :: Tail?,
+		-- The byte of the current source where tokens rejoined from the
+		-- previous source begin, or nil while the latest hotswap has not
+		-- rejoined any.
+		rejoinStart = nil :: number?,
 	}
 
 	--[[
-		Builds the coroutine that pulls tokens from a scan of the current
-		source and appends them, with their restart bookkeeping, onto the
-		cache. A scan function that never reports snapshots just fills the
-		cache with no restart points, which makes hotswapping fall back to a
-		full rescan.
+		Reads the kind and content of a token from the previous source.
+		Tokens up to the kept count are shared with the current cache.
 	]]
-	const function buildScanThread(startIndex: number?, seed: ScanSeed?): thread
-		return coroutine.create(function()
-			for token, content, restartBrackets, watermark in scan(nav.source, startIndex, seed) do
-				const tokenIndex = nav.realIndex + 1
-				nav.realIndex = tokenIndex
-				nav.tokenKinds[tokenIndex] = token
-				nav.tokenContents[tokenIndex] = content
-				nav.endOffsets[tokenIndex] = (nav.endOffsets[tokenIndex - 1] or 0) + #content
-				if restartBrackets ~= nil and watermark ~= nil then
-					nav.restartBrackets[tokenIndex] = restartBrackets
-					nav.restartWatermarks[tokenIndex] = watermark
-				else
-					nav.restartBrackets[tokenIndex] = ""
-					nav.restartWatermarks[tokenIndex] = 0
-				end
-				coroutine.yield(token, content)
-			end
-		end)
+	const function oldToken(tail: Tail, oldIndex: number): (string, string)
+		if oldIndex <= tail.keptCount then
+			return nav.tokenKinds[oldIndex], nav.tokenContents[oldIndex]
+		end
+		const at = oldIndex - tail.offset
+		return tail.kinds[at], tail.contents[at]
 	end
 
 	--[[
-		Resumes the scan until the cache reaches goalIndex or the scan runs
-		out of tokens. A failed resume carries the scan's error, and it
-		propagates rather than masquerading as a clean end of the stream and
-		silently truncating whatever the caller is building.
+		Decides whether the previous scan's lexeme history after old token
+		oldIndex equals the current scan's history after token newIndex. The
+		scanner's history skips comments, so both walks do too, and contents
+		compare whole, which is stricter than the lexemes the scanner keeps.
 	]]
-	const function fillTo(goalIndex: number)
-		const scanThread = nav.scanThread
-		if scanThread == nil then
-			return
+	const function historyMatches(tail: Tail, newIndex: number, oldIndex: number): boolean
+		const kinds = nav.tokenKinds
+		const contents = nav.tokenContents
+		local newCursor, oldCursor = newIndex, oldIndex
+		for _ = 1, HISTORY_LENGTH do
+			while newCursor > 0 and kinds[newCursor] == "comment" do
+				newCursor -= 1
+			end
+			local oldKind, oldContent = "", ""
+			while oldCursor > 0 do
+				oldKind, oldContent = oldToken(tail, oldCursor)
+				if oldKind ~= "comment" then
+					break
+				end
+				oldCursor -= 1
+			end
+			if newCursor == 0 or oldCursor == 0 then
+				return newCursor == oldCursor
+			end
+			if contents[newCursor] ~= oldContent then
+				return false
+			end
+			newCursor -= 1
+			oldCursor -= 1
 		end
-		while nav.realIndex < goalIndex and coroutine.status(scanThread) ~= "dead" do
-			const success, message = coroutine.resume(scanThread)
-			if not success then
-				error(message, 0)
+		return true
+	end
+
+	--[[
+		Appends the tail's tokens after old token boundary onto the cache,
+		moved into the current source's byte positions, and hands the rest
+		of the stream to the previous scan's iterator if it had one. The
+		watermarks also rise to at least the watermark the current scan
+		reached at the boundary, since the state there came from what the
+		current scan read, which can reach further than the previous scan
+		did before the same point.
+	]]
+	const function rejoin(tail: Tail, boundary: number, boundaryWatermark: number)
+		const first = boundary + 1 - tail.offset
+		const last = tail.last - tail.offset
+		local tokenIndex = nav.realIndex
+		if first <= last then
+			table.move(tail.kinds, first, last, tokenIndex + 1, nav.tokenKinds)
+			table.move(tail.contents, first, last, tokenIndex + 1, nav.tokenContents)
+			table.move(tail.restartBrackets, first, last, tokenIndex + 1, nav.restartBrackets)
+			const endOffsets = nav.endOffsets
+			const restartWatermarks = nav.restartWatermarks
+			const oldEndOffsets = tail.endOffsets
+			const oldWatermarks = tail.restartWatermarks
+			const byteShift = tail.byteShift
+			for at = first, last do
+				tokenIndex += 1
+				endOffsets[tokenIndex] = oldEndOffsets[at] + byteShift
+				const watermark = oldWatermarks[at]
+				if watermark == 0 then
+					restartWatermarks[tokenIndex] = 0
+				else
+					restartWatermarks[tokenIndex] = math.max(watermark + byteShift, boundaryWatermark)
+				end
 			end
 		end
+		nav.rejoinStart = nav.endOffsets[nav.realIndex] + 1
+		nav.realIndex = tokenIndex
+		nav.scanIterator = tail.iterator
+		nav.watermarkShift = tail.iteratorShift + tail.byteShift
+		nav.watermarkFloor = math.max(tail.iteratorFloor + tail.byteShift, boundaryWatermark)
+		nav.tail = nil
+	end
+
+	--[[
+		Checks whether the scan can rejoin the tail right after the token
+		just appended at tokenIndex, which ends where a restart snapshot with
+		the given brackets and watermark applies, and rejoins if so. The
+		rejoin needs an old token ending at the same spot of the shared
+		suffix with an identical snapshot and identical lexeme history, which
+		is exactly the scanner state a resumed scan rebuilds from, so every
+		token after it would come out of a rescan unchanged.
+	]]
+	const function tryRejoin(tail: Tail, tokenIndex: number, brackets: string, watermark: number)
+		const newEnd = nav.endOffsets[tokenIndex]
+		if newEnd + 1 < tail.suffixStart then
+			return
+		end
+		const oldEnd = newEnd - tail.byteShift
+		local cursor = tail.cursor
+		while cursor <= tail.last and tail.endOffsets[cursor - tail.offset] < oldEnd do
+			cursor += 1
+		end
+		tail.cursor = cursor
+		if cursor > tail.last then
+			-- The scan moved past every cached old token, so nothing is
+			-- left to rejoin.
+			nav.tail = nil
+			return
+		end
+		const at = cursor - tail.offset
+		if
+			tail.endOffsets[at] == oldEnd
+			and tail.restartWatermarks[at] ~= 0
+			and tail.restartBrackets[at] == brackets
+			and historyMatches(tail, tokenIndex, cursor)
+		then
+			rejoin(tail, cursor, watermark)
+		end
+	end
+
+	--[[
+		Pulls tokens from the scan in progress and appends them, with their
+		restart bookkeeping, onto the cache until it reaches goalIndex, the
+		scan runs out of tokens, or, when untilRejoined is set, the pending
+		tail resolves. The scan iterator is already lazy, so this calls it
+		directly rather than through a coroutine of its own, which would add
+		a second resume and yield round trip to every token. A scan error
+		propagates straight out of the iterator rather than masquerading as
+		a clean end of the stream and silently truncating whatever the
+		caller is building. A scan function that never reports snapshots
+		just fills the cache with no restart points, which makes hotswapping
+		fall back to a full rescan and never rejoin.
+	]]
+	const function fillTo(goalIndex: number, untilRejoined: boolean?)
+		while nav.realIndex < goalIndex do
+			if untilRejoined and nav.tail == nil then
+				return
+			end
+			const iterate = nav.scanIterator
+			if iterate == nil then
+				return
+			end
+			const token, content, brackets, watermark = iterate()
+			if token == nil then
+				nav.scanIterator = nil
+				nav.tail = nil
+				return
+			end
+			const tokenIndex = nav.realIndex + 1
+			-- The index publishes per token so a scan error partway through
+			-- leaves the cache consistent with everything appended so far.
+			nav.realIndex = tokenIndex
+			nav.tokenKinds[tokenIndex] = token
+			nav.tokenContents[tokenIndex] = content
+			nav.endOffsets[tokenIndex] = (nav.endOffsets[tokenIndex - 1] or 0) + #content
+			if brackets ~= nil and watermark ~= nil then
+				const adjusted = math.max(watermark + nav.watermarkShift, nav.watermarkFloor)
+				nav.restartBrackets[tokenIndex] = brackets
+				nav.restartWatermarks[tokenIndex] = adjusted
+				const tail = nav.tail
+				if tail ~= nil then
+					tryRejoin(tail, tokenIndex, brackets, adjusted)
+				end
+			else
+				nav.restartBrackets[tokenIndex] = ""
+				nav.restartWatermarks[tokenIndex] = 0
+			end
+		end
+	end
+
+	--[[
+		Drops every cached token and points the scan at the start of the
+		current source.
+	]]
+	const function resetCache()
+		nav.realIndex = 0
+		nav.userIndex = 0
+		table.clear(nav.tokenKinds)
+		table.clear(nav.tokenContents)
+		table.clear(nav.endOffsets)
+		table.clear(nav.restartBrackets)
+		table.clear(nav.restartWatermarks)
+		nav.watermarkShift = 0
+		nav.watermarkFloor = 0
+		nav.scanIterator = scan(nav.source, nil, nil)
+	end
+
+	--[[
+		Copies the given range of a cache array into a fresh array starting
+		at index one.
+	]]
+	const function copyRange<T>(source: { T }, first: number, last: number): { T }
+		const copy: { T } = table.create(math.max(last - first + 1, 0))
+		table.move(source, first, last, 1, copy)
+		return copy
+	end
+
+	--[[
+		Sets the cached tokens after keptCount aside as a tail the scan of
+		the new source can rejoin, and returns it. Whichever side of the
+		split is smaller gets copied, so a tail edit copies only its few
+		tail tokens and a head edit hands the whole old cache over as the
+		tail without copying it.
+	]]
+	const function detachTail(keptCount: number, oldSource: string, sharedPrefix: number): Tail
+		const sharedSuffix = commonSuffixLength(oldSource, nav.source, sharedPrefix)
+		const last = nav.realIndex
+		local kinds, contents, endOffsets = nav.tokenKinds, nav.tokenContents, nav.endOffsets
+		local brackets, watermarks = nav.restartBrackets, nav.restartWatermarks
+		local offset = 0
+		if last - keptCount <= keptCount then
+			kinds = copyRange(kinds, keptCount + 1, last)
+			contents = copyRange(contents, keptCount + 1, last)
+			endOffsets = copyRange(endOffsets, keptCount + 1, last)
+			brackets = copyRange(brackets, keptCount + 1, last)
+			watermarks = copyRange(watermarks, keptCount + 1, last)
+			offset = keptCount
+			for stale = last, keptCount + 1, -1 do
+				nav.tokenKinds[stale] = nil
+				nav.tokenContents[stale] = nil
+				nav.endOffsets[stale] = nil
+				nav.restartBrackets[stale] = nil
+				nav.restartWatermarks[stale] = nil
+			end
+		else
+			nav.tokenKinds = copyRange(kinds, 1, keptCount)
+			nav.tokenContents = copyRange(contents, 1, keptCount)
+			nav.endOffsets = copyRange(endOffsets, 1, keptCount)
+			nav.restartBrackets = copyRange(brackets, 1, keptCount)
+			nav.restartWatermarks = copyRange(watermarks, 1, keptCount)
+		end
+		return {
+			kinds = kinds,
+			contents = contents,
+			endOffsets = endOffsets,
+			restartBrackets = brackets,
+			restartWatermarks = watermarks,
+			offset = offset,
+			keptCount = keptCount,
+			last = last,
+			byteShift = #nav.source - #oldSource,
+			suffixStart = #nav.source - sharedSuffix + 1,
+			cursor = keptCount + 1,
+			iterator = nav.scanIterator,
+			iteratorShift = nav.watermarkShift,
+			iteratorFloor = nav.watermarkFloor,
+		}
 	end
 
 	--[[
@@ -136,12 +424,14 @@ function Navigator.new(scan: ScanFunction)
 		self.source = nil
 		self.realIndex = nil
 		self.userIndex = nil
-		self.scanThread = nil
+		self.scanIterator = nil
 		self.tokenKinds = nil
 		self.tokenContents = nil
 		self.endOffsets = nil
 		self.restartBrackets = nil
 		self.restartWatermarks = nil
+		self.tail = nil
+		self.rejoinStart = nil
 	end
 
 	--[[
@@ -150,27 +440,25 @@ function Navigator.new(scan: ScanFunction)
 	]]
 	function nav.SetSource(_self: any, sourceString: string)
 		nav.source = sourceString
-
-		nav.realIndex = 0
-		nav.userIndex = 0
-		table.clear(nav.tokenKinds)
-		table.clear(nav.tokenContents)
-		table.clear(nav.endOffsets)
-		table.clear(nav.restartBrackets)
-		table.clear(nav.restartWatermarks)
-
-		nav.scanThread = buildScanThread(nil, nil)
+		nav.tail = nil
+		nav.rejoinStart = nil
+		resetCache()
 	end
 
 	--[[
 		Swaps in an edited source while keeping every cached token the edit
 		provably left untouched, resuming the scan from the latest restart
-		snapshot inside the shared prefix. Returns how many leading bytes of
+		snapshot inside the shared prefix. The tokens past the edit are set
+		aside for the resumed scan to rejoin, which RejoinTail drives and
+		ordinary reads do along the way. Returns how many leading bytes of
 		the new source the kept tokens cover, which is the prefix whose
 		tokenization provably matches the previous source. An identical swap
 		reports the whole source and the full rescan fallback reports zero.
 	]]
 	function nav.HotswapSource(_self: any, sourceString: string): number
+		-- An identical swap reuses everything, so no tokens count as
+		-- rejoined from an edit.
+		nav.rejoinStart = nil
 		if sourceString == nav.source then
 			nav.userIndex = 0
 			return #sourceString
@@ -182,7 +470,8 @@ function Navigator.new(scan: ScanFunction)
 		-- that also carries a restart snapshot, since tokens without one
 		-- ended somewhere the scanner state cannot be rebuilt, like inside
 		-- a type context or an open interpolation hole.
-		const sharedPrefix = commonPrefixLength(nav.source, sourceString)
+		const oldSource = nav.source
+		const sharedPrefix = commonPrefixLength(oldSource, sourceString)
 
 		-- A token's watermark always reaches past its own bytes, so every
 		-- token ending beyond the shared prefix is guaranteed to fail the
@@ -214,21 +503,42 @@ function Navigator.new(scan: ScanFunction)
 			candidate -= 1
 		end
 
-		if restartToken == 0 then
-			nav:SetSource(sourceString)
-			return 0
-		end
+		-- A tail left pending by an earlier swap belongs to a source older
+		-- than the cache, so it can never rejoin this scan.
+		nav.tail = nil
+		nav.source = sourceString
 
-		for stale = nav.realIndex, restartToken + 1, -1 do
-			nav.tokenKinds[stale] = nil
-			nav.tokenContents[stale] = nil
-			nav.endOffsets[stale] = nil
-			nav.restartBrackets[stale] = nil
-			nav.restartWatermarks[stale] = nil
+		-- Tokens past the restart point move aside as a tail when there is
+		-- a shared suffix for the resumed scan to rejoin them in, and are
+		-- dropped otherwise.
+		if nav.realIndex > restartToken and #sourceString - sharedPrefix > 0 and #oldSource - sharedPrefix > 0 then
+			const tail = detachTail(restartToken, oldSource, sharedPrefix)
+			-- An empty shared suffix leaves nothing to rejoin.
+			nav.tail = if tail.suffixStart <= #sourceString then tail else nil
+			if restartToken == 0 then
+				nav.realIndex = 0
+				nav.userIndex = 0
+				nav.watermarkShift = 0
+				nav.watermarkFloor = 0
+				nav.scanIterator = scan(sourceString, nil, nil)
+				return 0
+			end
+		elseif restartToken == 0 then
+			resetCache()
+			return 0
+		else
+			for stale = nav.realIndex, restartToken + 1, -1 do
+				nav.tokenKinds[stale] = nil
+				nav.tokenContents[stale] = nil
+				nav.endOffsets[stale] = nil
+				nav.restartBrackets[stale] = nil
+				nav.restartWatermarks[stale] = nil
+			end
 		end
 		nav.realIndex = restartToken
 		nav.userIndex = 0
-		nav.source = sourceString
+		nav.watermarkShift = 0
+		nav.watermarkFloor = 0
 
 		-- The scanner's lexeme history skips comments, so the seed collects
 		-- the last three cached tokens that are not comments.
@@ -237,7 +547,7 @@ function Navigator.new(scan: ScanFunction)
 		const history = { "", "", "" }
 		local found = 0
 		local cursor = restartToken
-		while found < 3 and cursor > 0 do
+		while found < HISTORY_LENGTH and cursor > 0 do
 			if kinds[cursor] ~= "comment" then
 				found += 1
 				history[found] = contents[cursor]
@@ -250,8 +560,21 @@ function Navigator.new(scan: ScanFunction)
 			previous2 = history[2],
 			previous3 = history[3],
 		}
-		nav.scanThread = buildScanThread(nav.endOffsets[restartToken] + 1, seed)
+		nav.scanIterator = scan(sourceString, nav.endOffsets[restartToken] + 1, seed)
 		return nav.endOffsets[restartToken]
+	end
+
+	--[[
+		Scans ahead until the latest hotswap's scan rejoins the previous
+		source's tokens or runs out, and returns the byte of the current
+		source where the rejoined tokens begin, or nil when it never
+		rejoined. Every token from that byte on is exactly what a full scan
+		of the current source would produce there, and so is every token the
+		previous source's scan produced from the matching byte on.
+	]]
+	function nav.RejoinTail(_self: any): number?
+		fillTo(math.huge, true)
+		return nav.rejoinStart
 	end
 
 	--[[

@@ -11,14 +11,29 @@ const types = require(script.Parent.types)
 const Theme = require(script.Parent.theme)
 
 const defaultLexer = require(script.Parent.lexer) :: types.Lexer
+const Navigator = require(script.Parent.lexer.navigator)
+
+const BYTE_NEWLINE = string.byte("\n")
 
 -- Control characters that normalize strips, including delete at 127. Newlines
 -- and tabs are excluded because newlines delimit lines and tabs convert to
 -- spaces instead. Carriage returns are included, which is what turns CRLF
--- line endings into plain LF.
-const CONTROL_CHARACTERS = "[\0\1\2\3\4\5\6\7\8\11\12\13\14\15\16\17\18\19\20\21\22\23\24\25\26\27\28\29\30\31\127]+"
+-- line endings into plain LF. The set is spelled as the complement of
+-- non-control bytes, tab, and newline because a bracket class checks its
+-- members one by one for every byte of the source, and three members match
+-- the same bytes as listing all thirty-two in about a third of the time.
+const CONTROL_CHARACTERS = "[^%C\t\n]+"
 
 const RichText = {}
+
+-- How an edit moved the lines after it. Every line from firstLine on, which
+-- starts at firstByte of the new source, matches the old source's line
+-- lineDelta lines earlier byte for byte, and so does everything after it.
+export type LineShift = {
+	firstLine: number,
+	firstByte: number,
+	lineDelta: number,
+}
 
 export type BuildLinesOptions = {
 	src: string,
@@ -27,7 +42,8 @@ export type BuildLinesOptions = {
 	-- the same contract as the lexer's scan iterator. Label population feeds
 	-- one backed by its navigator cache so an edit skips rescanning tokens
 	-- the edit left untouched. The iterator must cover src exactly, from the
-	-- first byte of startLine when one is given.
+	-- first byte of startLine when one is given, through the end of src or
+	-- through the end of the line before the first carried line.
 	tokens: (() -> (string?, string))?,
 	-- The line number the first emitted line takes, defaulting to one.
 	-- Callers that skip rebuilding a clean prefix pass the first dirty line
@@ -40,10 +56,19 @@ export type BuildLinesOptions = {
 
 --[[
 	Prepares raw source for highlighting by stripping control characters and
-	replacing tabs with four spaces.
+	replacing tabs with four spaces. The highlighter writes normalized text
+	back to the textObject, so every keystroke after the first hands in text
+	that is already clean, and gsub would still build a byte identical copy
+	of the whole source. A find gates each pass to text that needs it.
 ]]
 function RichText.normalize(src: string): string
-	return (string.gsub(string.gsub(src, CONTROL_CHARACTERS, ""), "\t", "    "))
+	if string.find(src, CONTROL_CHARACTERS) ~= nil then
+		src = string.gsub(src, CONTROL_CHARACTERS, "")
+	end
+	if string.find(src, "\t", 1, true) ~= nil then
+		src = string.gsub(src, "\t", "    ")
+	end
+	return src
 end
 
 -- Replacements for the characters rich text parses as markup. gsub applies
@@ -88,6 +113,67 @@ function RichText.sanitize(text: string): string
 end
 
 --[[
+	Counts the line feeds in the given byte range of the text.
+]]
+const function countNewlines(text: string, first: number, last: number): number
+	local count = 0
+	local newlineAt = string.find(text, "\n", first, true)
+	while newlineAt ~= nil and newlineAt <= last do
+		count += 1
+		newlineAt = string.find(text, "\n", newlineAt + 1, true)
+	end
+	return count
+end
+
+--[[
+	Works out how an edit from oldSrc to newSrc moved the lines after it, or
+	returns nil when no whole line survives the edit unchanged at the end of
+	both sources. The sources split into a shared prefix, changed middles,
+	and a shared suffix, and the first line counts as surviving when it
+	starts inside the shared suffix at a point that is a line start in both
+	sources. oldLineCount is how many lines oldSrc holds, which lets the
+	line number come from counting whichever side of the split is shorter.
+]]
+function RichText.lineShift(oldSrc: string, newSrc: string, oldLineCount: number): LineShift?
+	const prefix = Navigator.commonPrefixLength(oldSrc, newSrc)
+	const suffix = Navigator.commonSuffixLength(oldSrc, newSrc, prefix)
+	const newSuffixStart = #newSrc - suffix + 1
+	const oldSuffixStart = #oldSrc - suffix + 1
+
+	local firstByte: number? = nil
+	if
+		(newSuffixStart == 1 or string.byte(newSrc, newSuffixStart - 1) == BYTE_NEWLINE)
+		and (oldSuffixStart == 1 or string.byte(oldSrc, oldSuffixStart - 1) == BYTE_NEWLINE)
+	then
+		firstByte = newSuffixStart
+	else
+		-- Any later line start has its line feed inside the shared suffix,
+		-- so it is a line start in both sources.
+		const newlineAt = string.find(newSrc, "\n", newSuffixStart, true)
+		if newlineAt ~= nil then
+			firstByte = newlineAt + 1
+		end
+	end
+	if firstByte == nil then
+		return nil
+	end
+
+	const lineDelta = countNewlines(newSrc, prefix + 1, newSuffixStart - 1)
+		- countNewlines(oldSrc, prefix + 1, oldSuffixStart - 1)
+	local firstLine: number
+	if firstByte - 1 <= #newSrc - firstByte then
+		firstLine = 1 + countNewlines(newSrc, 1, firstByte - 1)
+	else
+		firstLine = oldLineCount + lineDelta - countNewlines(newSrc, firstByte, #newSrc)
+	end
+	return {
+		firstLine = firstLine,
+		firstByte = firstByte,
+		lineDelta = lineDelta,
+	}
+end
+
+--[[
 	Builds the token iterator and start line that resume a rebuild through a
 	navigator's cache. The navigator hotswaps to src, and when canSkip is
 	true every line ending inside the reused bytes is skipped, so the
@@ -96,14 +182,24 @@ end
 	both results to buildLines together, since the iterator only covers src
 	from the returned line on. A nil navigator yields a nil iterator, which
 	makes buildLines scan src itself from line one.
+
+	When carryFromByte is given, the caller holds a previous build whose
+	lines from that byte's line on survived the edit unchanged, just moved.
+	The navigator then scans ahead to where it rejoins the previous source's
+	tokens, and every line starting at or after both points holds exactly
+	the tokens it held before, so it would rebuild byte identical to the
+	line the caller already has. The iterator stops at the end of the line
+	before the first such line, and that line's number comes back third so
+	the caller can carry the rest over instead of rebuilding it.
 ]]
 function RichText.resumeTokens(
 	navigator: types.TokenNavigator?,
 	src: string,
-	canSkip: boolean
-): ((() -> (string?, string))?, number)
+	canSkip: boolean,
+	carryFromByte: number?
+): ((() -> (string?, string))?, number, number?)
 	if navigator == nil then
-		return nil, 1
+		return nil, 1, nil
 	end
 
 	const reusedBytes = navigator:HotswapSource(src)
@@ -122,19 +218,57 @@ function RichText.resumeTokens(
 		end
 	end
 
+	-- The carried lines start at the first line start the rejoined tokens
+	-- and the caller's surviving lines both cover. The rejoin scan reads
+	-- ahead before the seek below, since it can only extend the cache.
+	local carriedLine: number? = nil
+	local lastByte = math.huge
+	const rejoinTail = navigator.RejoinTail
+	if canSkip and carryFromByte ~= nil and type(rejoinTail) == "function" then
+		const rejoinStart = rejoinTail(navigator)
+		if rejoinStart ~= nil then
+			local carryStart: number? = math.max(rejoinStart, carryFromByte)
+			if carryStart ~= nil and carryStart > 1 and string.byte(src, carryStart - 1) ~= BYTE_NEWLINE then
+				const newlineAt = string.find(src, "\n", carryStart, true)
+				carryStart = if newlineAt ~= nil then newlineAt + 1 else nil
+			end
+			if carryStart ~= nil and carryStart > buildFromByte then
+				carriedLine = startLine + countNewlines(src, buildFromByte, carryStart - 1)
+				-- The line feed ending the last rebuilt line belongs to the
+				-- carried line's predecessor, and buildLines finishes the
+				-- final line on its own, so delivery stops just before it.
+				lastByte = carryStart - 2
+			end
+		end
+	end
+
 	-- The first read comes back from the cache as a whole token, so any
 	-- head bytes belonging to already skipped lines trim off before the
-	-- consumer sees them.
+	-- consumer sees them, and the tail of the last delivered token trims
+	-- off when the iterator stops before the carried lines.
 	local trimHead = navigator:SeekToByte(buildFromByte)
+	local position = buildFromByte
 	return function(): (string?, string)
+		if position > lastByte then
+			return nil, ""
+		end
 		local kind, content = navigator:Next()
-		if trimHead > 0 and kind ~= nil then
+		if kind == nil then
+			return nil, ""
+		end
+		if trimHead > 0 then
 			content = string.sub(content, trimHead + 1)
 			trimHead = 0
 		end
+		const finish = position + #content - 1
+		if finish > lastByte then
+			content = string.sub(content, 1, lastByte - position + 1)
+		end
+		position = finish + 1
 		return kind, content
 	end,
-		startLine
+		startLine,
+		carriedLine
 end
 
 --[[

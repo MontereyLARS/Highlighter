@@ -155,6 +155,19 @@ describe("buildRichTextLines", function()
 		expect(stripRichText(lines[2])).toBe("local b = 2")
 	end)
 
+	it("strips control characters and expands tabs together or apart", function()
+		const cases = {
+			{ "local a = 1", "local a = 1" },
+			{ "\tlocal a = 1", "    local a = 1" },
+			{ "local a\0\31 = 1\127\r\n", "local a = 1\n" },
+			{ "\t\1local a\r\n\t= 1", "    local a\n    = 1" },
+		}
+		for _, case in cases do
+			const lines = Highlighter.buildRichTextLines({ src = case[1] })
+			expect(stripRichText(table.concat(lines, "\n"))).toBe(case[2])
+		end
+	end)
+
 	it("reconstructs the plain text of every source", function()
 		for _, source in RECONSTRUCTION_SOURCES do
 			const lines = Highlighter.buildRichTextLines({
@@ -376,5 +389,68 @@ describe("matchStudioSettings", function()
 		for kind, styleColor in expected do
 			expect(matched[kind :: Types.TokenName]).toEqual(studioTheme:GetColor(styleColor))
 		end
+	end)
+end)
+
+describe("lineShift", function()
+	const RichText = require(Packages:WaitForChild("Highlighter"):WaitForChild("richtext"))
+
+	--[[
+		Counts the lines a source holds the way the label builder does, one
+		more than its line feeds.
+	]]
+	const function lineCount(source: string): number
+		return select(2, string.gsub(source, "\n", "")) + 1
+	end
+
+	--[[
+		Asserts the shift from oldSrc to newSrc and that the line it names
+		really does start the matching tail of both sources.
+	]]
+	const function expectShift(oldSrc: string, newSrc: string, firstLine: number, lineDelta: number)
+		const shift = RichText.lineShift(oldSrc, newSrc, lineCount(oldSrc))
+		expect(shift).never.toBe(nil)
+		if shift == nil then
+			return
+		end
+		expect(shift.firstLine).toBe(firstLine)
+		expect(shift.lineDelta).toBe(lineDelta)
+		const newTail = string.sub(newSrc, shift.firstByte)
+		expect(string.sub(oldSrc, -#newTail)).toBe(newTail)
+		const newLines = string.split(newSrc, "\n")
+		const oldLines = string.split(oldSrc, "\n")
+		expect(newLines[firstLine]).toBe(oldLines[firstLine - lineDelta])
+	end
+
+	it("follows lines an insertion pushes down", function()
+		expectShift("a\nb\nc\nd", "a\nb\nX\nc\nd", 4, 1)
+	end)
+
+	it("follows lines a deletion at the head pulls up", function()
+		expectShift("x\ny\na\nb", "a\nb", 1, -2)
+	end)
+
+	it("keeps lines in place after an edit inside a line", function()
+		expectShift("a = 1\nb", "a = 2\nb", 2, 0)
+	end)
+
+	it("aligns a whole inserted line between unchanged ones", function()
+		expectShift("A\nB\n", "A\nx = 1\nB\n", 3, 1)
+	end)
+
+	it("counts from the end when the shifted lines are the shorter side", function()
+		const lines = {}
+		for lineNumber = 1, 40 do
+			lines[lineNumber] = `line {lineNumber}`
+		end
+		const oldSrc = table.concat(lines, "\n")
+		table.insert(lines, 35, "new one")
+		table.insert(lines, 35, "new two")
+		expectShift(oldSrc, table.concat(lines, "\n"), 37, 2)
+	end)
+
+	it("reports nothing when no whole line survives at the end", function()
+		expect(RichText.lineShift("a\nb", "a\nc", 2)).toBe(nil)
+		expect(RichText.lineShift("a", "b", 1)).toBe(nil)
 	end)
 end)

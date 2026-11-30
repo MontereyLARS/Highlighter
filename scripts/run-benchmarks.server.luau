@@ -211,14 +211,19 @@ print(string.format("  %.1fx faster than the full rescan", fullRescanBest / hots
 const headOld = "local head = 1\n" .. source
 const headNew = "local head = 2\n" .. source
 
-summarize(
+const headHotswapBest = summarize(
 	"Navigator hotswap, head edit",
 	measure(scannedNavigator(headOld), function(nav)
 		nav:HotswapSource(headNew)
 		drainNavigator(nav)
 	end)
 )
-print("  the edit lands before every restart point, so this measures the full rescan fallback")
+print(
+	string.format(
+		"  the edit lands before every restart point, so only the rejoin keeps this %.1fx faster than the full rescan",
+		fullRescanBest / headHotswapBest
+	)
+)
 
 --[[
 	Discards built lines so the line building benchmarks measure only the
@@ -277,6 +282,81 @@ print(
 		rescanBuildBest / skipBuildBest
 	)
 )
+
+--[[
+	Keystrokes through a highlighted TextLabel, which is what a user typing
+	into a highlighted TextBox actually waits on. TextLabel text caps at
+	200000 characters, so these use a source half the size of the one
+	above, normalized up front the way the highlighter writes it back.
+]]
+print("")
+const labelSource = RichText.normalize(buildSource(200))
+const labelLineCount = select(2, string.gsub(labelSource, "\n", "\n")) + 1
+print(string.format("Keystrokes on a highlighted TextLabel: %d lines, %.1f KB", labelLineCount, #labelSource / 1024))
+
+const keystrokeGui = Instance.new("ScreenGui")
+keystrokeGui.Name = "HighlighterBenchmarks"
+keystrokeGui.Parent = game:GetService("StarterGui")
+
+--[[
+	Highlights a fresh TextLabel showing first, then alternates its text
+	between second and first, timing the highlighter's Text handler on each
+	change. Signals are deferred, so the handler cannot be timed around the
+	Text write itself. Two handlers of our own, connected right before and
+	right after highlighting, bracket the highlighter's handler between them
+	whichever order the engine fires connections in, and the gap between
+	their timestamps is the handler's run time.
+]]
+const function measureKeystrokes(label: string, first: string, second: string)
+	const textObject = Instance.new("TextLabel")
+	textObject.Size = UDim2.fromOffset(800, 600)
+	textObject.TextSize = 14
+	textObject.Parent = keystrokeGui
+
+	local stamps: { number } = {}
+	const function stamp()
+		table.insert(stamps, os.clock())
+	end
+	const before = textObject:GetPropertyChangedSignal("Text"):Connect(stamp)
+	const cleanup = Highlighter.highlight({ textObject = textObject, src = first })
+	const after = textObject:GetPropertyChangedSignal("Text"):Connect(stamp)
+	task.wait()
+
+	const texts = { second, first }
+	const times = table.create(RUNS, 0)
+	for attempt = 1, RUNS + 2 do
+		stamps = {}
+		textObject.Text = texts[(attempt - 1) % 2 + 1]
+		task.wait()
+		-- The first two keystrokes are untimed warmups.
+		if attempt > 2 then
+			times[attempt - 2] = math.abs(stamps[2] - stamps[1])
+		end
+	end
+	table.sort(times)
+	summarize(label, times)
+
+	before:Disconnect()
+	after:Disconnect()
+	cleanup()
+	textObject:Destroy()
+end
+
+const labelHalf = math.floor(#labelSource / 2)
+const labelMidLine = (string.find(labelSource, "\n", labelHalf, true) :: number) + 1
+const labelHead = string.sub(labelSource, 1, labelMidLine - 1)
+const labelRest = string.sub(labelSource, labelMidLine)
+
+measureKeystrokes("Keystroke, tail edit", labelSource .. "\nlocal tail = 1\n", labelSource .. "\nlocal tail = 2\n")
+measureKeystrokes("Keystroke, head edit", "local head = 1\n" .. labelSource, "local head = 2\n" .. labelSource)
+measureKeystrokes(
+	"Keystroke, mid edit",
+	labelHead .. "local mid = 1\n" .. labelRest,
+	labelHead .. "local mid = 2\n" .. labelRest
+)
+measureKeystrokes("Keystroke, mid newline", labelSource, labelHead .. "\n" .. labelRest)
+measureKeystrokes("Keystroke, trailing newline", labelSource, labelSource .. "\n")
+keystrokeGui:Destroy()
 
 -- run-in-roblox can drop log output that is still queued when the place
 -- closes, so give it a moment to drain before returning.
