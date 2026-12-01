@@ -1,15 +1,16 @@
 {
-  "name": "@boatbomber/highlighter",
-  "version": "0.11.1",
+  "name": "@montereylars/highlighter",
+  "version": "1.0.0",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/boatbomber/Highlighter.git"
+    "url": "https://github.com/MontereyLARS/Highlighter.git"
   },
   "contributors": [
-    "boatbomber"
+    "boatbomber",
+    "MontereyLARS"
   ],
   "bugs": {
-    "url": "https://github.com/boatbomber/Highlighter/issues"
+    "url": "https://github.com/MontereyLARS/Highlighter/issues"
   }
 }

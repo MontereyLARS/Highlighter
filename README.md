@@ -8,12 +8,12 @@ Highlighter renders syntax highlighted Luau code in Roblox using RichText and a 
 
 ```toml
 [dependencies]
-Highlighter = "boatbomber/highlighter@0.11.1"
+Highlighter = "montereylars/highlighter@1.0.0"
 ```
 
 ### Roblox model
 
-You can download a model file from the [Releases](https://github.com/boatbomber/Highlighter/releases) page.
+You can download a model file from the [Releases](https://github.com/MontereyLARS/Highlighter/releases) page.
 
 ## API
 
