@@ -24,6 +24,23 @@ const BYTE_NEWLINE = string.byte("\n")
 -- the same bytes as listing all thirty-two in about a third of the time.
 const CONTROL_CHARACTERS = "[^%C\t\n]+"
 
+-- Every byte the control class matches, as one character strings. A clean
+-- source is by far the common case, since the highlighter writes normalized
+-- text back, and proving it clean with the class pattern runs the matcher
+-- at every byte. A plain find for one byte runs a memchr instead, so testing
+-- each of these bytes in turn answers the same question many times faster.
+-- The set comes from the pattern itself, so the two can never disagree.
+-- The carriage return goes first since CRLF line endings are the dirty
+-- input seen most, which lets that case stop at its first find.
+const CONTROL_BYTES: { string } = { "\r" }
+for byteValue = 0, 255 do
+	const char = string.char(byteValue)
+	if char ~= "\r" and string.find(char, CONTROL_CHARACTERS) ~= nil then
+		table.insert(CONTROL_BYTES, char)
+	end
+end
+assert(string.find("\r", CONTROL_CHARACTERS) ~= nil, "the control class must match carriage returns")
+
 const RichText = {}
 
 -- How an edit moved the lines after it. Every line from firstLine on, which
@@ -59,11 +76,14 @@ export type BuildLinesOptions = {
 	replacing tabs with four spaces. The highlighter writes normalized text
 	back to the textObject, so every keystroke after the first hands in text
 	that is already clean, and gsub would still build a byte identical copy
-	of the whole source. A find gates each pass to text that needs it.
+	of the whole source. Plain finds gate each pass to text that needs it.
 ]]
 function RichText.normalize(src: string): string
-	if string.find(src, CONTROL_CHARACTERS) ~= nil then
-		src = string.gsub(src, CONTROL_CHARACTERS, "")
+	for _, controlByte in CONTROL_BYTES do
+		if string.find(src, controlByte, 1, true) ~= nil then
+			src = string.gsub(src, CONTROL_CHARACTERS, "")
+			break
+		end
 	end
 	if string.find(src, "\t", 1, true) ~= nil then
 		src = string.gsub(src, "\t", "    ")
@@ -123,6 +143,43 @@ const function countNewlines(text: string, first: number, last: number): number
 		newlineAt = string.find(text, "\n", newlineAt + 1, true)
 	end
 	return count
+end
+
+-- How many bytes back from the end of the reused bytes the line start
+-- search looks before it gives up and counts lines from the top instead,
+-- which bounds the cost of a source with very long lines.
+const LINE_START_SEARCH = 512
+
+--[[
+	Finds the first line that does not end inside the first reusedBytes bytes
+	of src, returning its line number and the byte it starts on. Counting the
+	line feeds before it from the top costs a find per line, so when
+	lineCount gives how many lines src holds and more of src sits before the
+	reused bytes' end than after it, the line start comes from stepping back
+	to the nearest line feed and its number from counting the lines below.
+]]
+const function firstUnreusedLine(src: string, reusedBytes: number, lineCount: number?): (number, number)
+	if lineCount ~= nil and reusedBytes > #src - reusedBytes then
+		const searchFloor = math.max(reusedBytes - LINE_START_SEARCH, 0)
+		for position = reusedBytes, searchFloor + 1, -1 do
+			if string.byte(src, position) == BYTE_NEWLINE then
+				const lineStart = position + 1
+				return lineCount - countNewlines(src, lineStart, #src), lineStart
+			end
+		end
+		if searchFloor == 0 then
+			-- No line feed sits inside the reused bytes at all.
+			return 1, 1
+		end
+	end
+	local startLine, lineStart = 1, 1
+	local newlineAt = string.find(src, "\n", 1, true)
+	while newlineAt ~= nil and newlineAt <= reusedBytes do
+		startLine += 1
+		lineStart = newlineAt + 1
+		newlineAt = string.find(src, "\n", newlineAt + 1, true)
+	end
+	return startLine, lineStart
 end
 
 --[[
@@ -191,12 +248,16 @@ end
 	line the caller already has. The iterator stops at the end of the line
 	before the first such line, and that line's number comes back third so
 	the caller can carry the rest over instead of rebuilding it.
+
+	The optional lineCount is how many lines src holds. It only speeds up
+	finding where the rebuild starts, so it must be exact when given.
 ]]
 function RichText.resumeTokens(
 	navigator: types.TokenNavigator?,
 	src: string,
 	canSkip: boolean,
-	carryFromByte: number?
+	carryFromByte: number?,
+	lineCount: number?
 ): ((() -> (string?, string))?, number, number?)
 	if navigator == nil then
 		return nil, 1, nil
@@ -210,12 +271,7 @@ function RichText.resumeTokens(
 	local startLine = 1
 	local buildFromByte = 1
 	if canSkip then
-		local newlineAt = string.find(src, "\n", 1, true)
-		while newlineAt ~= nil and newlineAt <= reusedBytes do
-			startLine += 1
-			buildFromByte = newlineAt + 1
-			newlineAt = string.find(src, "\n", newlineAt + 1, true)
-		end
+		startLine, buildFromByte = firstUnreusedLine(src, reusedBytes, lineCount)
 	end
 
 	-- The carried lines start at the first line start the rejoined tokens
@@ -310,6 +366,14 @@ function RichText.buildLines(options: BuildLinesOptions): number
 		return openTag
 	end
 
+	-- Escaping and splitting a token's text into line pieces depend on the
+	-- text alone, and source code repeats the same texts constantly, from
+	-- keywords to the line break and indentation merged onto the end of
+	-- nearly every line. So each distinct text is prepared once per build,
+	-- single line text as its escaped form and multiline text as its
+	-- escaped line pieces, which the pieces loop only ever reads.
+	const preparedTexts: { [string]: string | { string } } = {}
+
 	local richTextBuffer, bufferIndex, lineNumber = table.create(16), 0, options.startLine or 1
 
 	--[[
@@ -353,15 +417,19 @@ function RichText.buildLines(options: BuildLinesOptions): number
 			end
 		end
 
-		const sanitized = sanitize(content)
-
-		if string.find(sanitized, "\n", 1, true) == nil then
+		local prepared = preparedTexts[content]
+		if prepared == nil then
+			const sanitized = sanitize(content)
 			-- Most tokens sit on a single line, so they skip the split and
 			-- the table it allocates.
-			appendPiece(sanitized, openTag)
+			prepared = if string.find(sanitized, "\n", 1, true) == nil then sanitized else string.split(sanitized, "\n")
+			preparedTexts[content] = prepared
+		end
+
+		if type(prepared) == "string" then
+			appendPiece(prepared, openTag)
 		else
-			const tokenLines = string.split(sanitized, "\n")
-			for l, tokenLine in tokenLines do
+			for l, tokenLine in prepared do
 				-- Every piece after the first sits on a new line, so the
 				-- current line is finished and emitted before moving on.
 				if l > 1 then

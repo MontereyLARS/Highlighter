@@ -28,17 +28,22 @@ type ScanIterator = () -> (string?, string, string?, number?)
 type ScanFunction = (src: string, startIndex: number?, seed: ScanSeed?) -> ScanIterator
 
 -- The previous source's cached tokens past the edit, held while the resumed
--- scan looks for a point to rejoin them. Old token k sits at index
--- k - offset of the arrays, which hold old tokens keptCount + 1 through
--- last, while old tokens up to keptCount are the ones the cache kept. The
+-- scan looks for a point to rejoin them. Old tokens up to keptCount are the
+-- ones the cache kept, and old tokens keptCount + 1 through last stay right
+-- where they were in the cache's own arrays, past the tokens the resumed
+-- scan has appended so far. Before an append overwrites one of them, a run
+-- of them starting there is copied into the stash arrays, which hold old
+-- token k at index k - keptCount. Old tokens keptCount + 1 through
+-- stashedThrough are in the stash, which always reaches at least as far as
+-- the cache does, and the rest are untouched where they always were. The
 -- end offsets and watermarks are in the previous source's byte positions.
 type Tail = {
-	kinds: { string },
-	contents: { string },
-	endOffsets: { number },
-	restartBrackets: { string },
-	restartWatermarks: { number },
-	offset: number,
+	stashKinds: { string },
+	stashContents: { string },
+	stashEndOffsets: { number },
+	stashBrackets: { string },
+	stashWatermarks: { number },
+	stashedThrough: number,
 	keptCount: number,
 	last: number,
 	-- How far every byte of the shared suffix moved, new position minus old.
@@ -58,29 +63,40 @@ type Tail = {
 }
 
 -- How many bytes the common prefix and suffix measurements compare at a
--- time before falling back to single bytes inside the first chunk that
--- differs.
-const PREFIX_CHUNK = 256
+-- time, coarsest first. Each tier walks whole chunks until one differs, and
+-- the next tier refines inside that chunk, before single bytes pin down the
+-- exact split. Every chunk comparison builds two substrings, so a long
+-- shared run costs few of them while the final byte walk stays short.
+const PREFIX_CHUNKS = table.freeze({ 4096, 256, 16 })
 
 -- How many lexemes the scanner's history holds, which is how many tokens
 -- a rejoin compares on each side.
 const HISTORY_LENGTH = 3
 
+-- How many old tokens the first copy into a tail's stash takes. A resumed
+-- scan usually rejoins within a few tokens, so this one copy is all most
+-- edits pay. Each later copy takes as many as the stash already holds, so a
+-- scan that never rejoins still copies each old token about once.
+const STASH_CHUNK = 64
+
 const Navigator = {}
 
 --[[
 	Measures the longest shared byte prefix of two strings. Whole chunks
-	compare first so large untouched heads go quickly, then the first chunk
-	that differs walks byte by byte to the exact split point.
+	compare first so large untouched heads go quickly, each finer tier
+	narrows in on the first chunk that differs, and the last few bytes walk
+	one at a time to the exact split point.
 ]]
 function Navigator.commonPrefixLength(a: string, b: string): number
 	const limit = math.min(#a, #b)
 	local matched = 0
-	while
-		matched + PREFIX_CHUNK <= limit
-		and string.sub(a, matched + 1, matched + PREFIX_CHUNK) == string.sub(b, matched + 1, matched + PREFIX_CHUNK)
-	do
-		matched += PREFIX_CHUNK
+	for _, chunk in PREFIX_CHUNKS do
+		while
+			matched + chunk <= limit
+			and string.sub(a, matched + 1, matched + chunk) == string.sub(b, matched + 1, matched + chunk)
+		do
+			matched += chunk
+		end
 	end
 	while matched < limit and string.byte(a, matched + 1) == string.byte(b, matched + 1) do
 		matched += 1
@@ -98,12 +114,14 @@ function Navigator.commonSuffixLength(a: string, b: string, prefixLength: number
 	const lengthA, lengthB = #a, #b
 	const limit = math.min(lengthA, lengthB) - prefixLength
 	local matched = 0
-	while
-		matched + PREFIX_CHUNK <= limit
-		and string.sub(a, lengthA - matched - PREFIX_CHUNK + 1, lengthA - matched)
-			== string.sub(b, lengthB - matched - PREFIX_CHUNK + 1, lengthB - matched)
-	do
-		matched += PREFIX_CHUNK
+	for _, chunk in PREFIX_CHUNKS do
+		while
+			matched + chunk <= limit
+			and string.sub(a, lengthA - matched - chunk + 1, lengthA - matched)
+				== string.sub(b, lengthB - matched - chunk + 1, lengthB - matched)
+		do
+			matched += chunk
+		end
 	end
 	while matched < limit and string.byte(a, lengthA - matched) == string.byte(b, lengthB - matched) do
 		matched += 1
@@ -165,15 +183,43 @@ function Navigator.new(scan: ScanFunction)
 	}
 
 	--[[
+		Reads one field of a token from the previous source, given the cache
+		array that holds the field and the matching stash array. Tokens up to
+		the kept count are shared with the current cache, tokens the resumed
+		scan has overwritten sit in the stash, and the rest have not moved.
+	]]
+	const function oldEntry<T>(tail: Tail, array: { T }, stash: { T }, oldIndex: number): T
+		if oldIndex > tail.keptCount and oldIndex <= tail.stashedThrough then
+			return stash[oldIndex - tail.keptCount]
+		end
+		return array[oldIndex]
+	end
+
+	--[[
+		Copies a run of old tokens starting at firstIndex, which the cache is
+		about to overwrite, into the tail's stash. Copies run in bulk, and
+		each takes at least as many tokens as the stash holds so far, so the
+		appends that follow only compare their index against the stash end.
+	]]
+	const function stashAhead(tail: Tail, firstIndex: number)
+		const keptCount = tail.keptCount
+		const count = math.max(STASH_CHUNK, firstIndex - 1 - keptCount)
+		const through = math.min(firstIndex + count - 1, tail.last)
+		const at = firstIndex - keptCount
+		table.move(nav.tokenKinds, firstIndex, through, at, tail.stashKinds)
+		table.move(nav.tokenContents, firstIndex, through, at, tail.stashContents)
+		table.move(nav.endOffsets, firstIndex, through, at, tail.stashEndOffsets)
+		table.move(nav.restartBrackets, firstIndex, through, at, tail.stashBrackets)
+		table.move(nav.restartWatermarks, firstIndex, through, at, tail.stashWatermarks)
+		tail.stashedThrough = through
+	end
+
+	--[[
 		Reads the kind and content of a token from the previous source.
-		Tokens up to the kept count are shared with the current cache.
 	]]
 	const function oldToken(tail: Tail, oldIndex: number): (string, string)
-		if oldIndex <= tail.keptCount then
-			return nav.tokenKinds[oldIndex], nav.tokenContents[oldIndex]
-		end
-		const at = oldIndex - tail.offset
-		return tail.kinds[at], tail.contents[at]
+		return oldEntry(tail, nav.tokenKinds, tail.stashKinds, oldIndex),
+			oldEntry(tail, nav.tokenContents, tail.stashContents, oldIndex)
 	end
 
 	--[[
@@ -211,37 +257,93 @@ function Navigator.new(scan: ScanFunction)
 	end
 
 	--[[
+		Removes the cache entries from lastIndex down to firstIndex.
+	]]
+	const function clearEntries(firstIndex: number, lastIndex: number)
+		for stale = lastIndex, firstIndex, -1 do
+			nav.tokenKinds[stale] = nil
+			nav.tokenContents[stale] = nil
+			nav.endOffsets[stale] = nil
+			nav.restartBrackets[stale] = nil
+			nav.restartWatermarks[stale] = nil
+		end
+	end
+
+	--[[
+		Drops the pending tail without rejoining it. Its old tokens past the
+		scan's reach still sit in the cache's arrays, so they clear out with
+		it, and every entry past the scanned tokens is gone again.
+	]]
+	const function dropTail()
+		const tail = nav.tail
+		if tail == nil then
+			return
+		end
+		nav.tail = nil
+		clearEntries(nav.realIndex + 1, tail.last)
+	end
+
+	--[[
+		Moves the old tokens after old token boundary within one cache array
+		so they sit right after the cache's tokens. Those past the stash
+		never moved, so they slide over in one move first, and the stashed
+		ones then copy into the gap the slide left, which comes after every
+		token the cache holds and so after every overwritten one. An edit
+		that left fewer tokens than it replaced leaves stale entries past
+		the new end, which must not outlive the move.
+	]]
+	const function rejoinArray<T>(array: { T }, stash: { T }, tail: Tail, boundary: number)
+		const tokenIndex = nav.realIndex
+		const last = tail.last
+		const keptCount = tail.keptCount
+		const stashedThrough = tail.stashedThrough
+		const slideFrom = math.max(boundary, stashedThrough) + 1
+		if slideFrom <= last and tokenIndex ~= boundary then
+			table.move(array, slideFrom, last, slideFrom + tokenIndex - boundary)
+		end
+		if boundary < stashedThrough then
+			table.move(stash, boundary + 1 - keptCount, stashedThrough - keptCount, tokenIndex + 1, array)
+		end
+		for stale = last, tokenIndex + last - boundary + 1, -1 do
+			array[stale] = nil
+		end
+	end
+
+	--[[
 		Appends the tail's tokens after old token boundary onto the cache,
 		moved into the current source's byte positions, and hands the rest
 		of the stream to the previous scan's iterator if it had one. The
 		watermarks also rise to at least the watermark the current scan
 		reached at the boundary, since the state there came from what the
 		current scan read, which can reach further than the previous scan
-		did before the same point.
+		did before the same point. The old tokens never left the cache's
+		arrays apart from the few in the stash, so the rejoin moves them in
+		bulk and only their offsets need a pass.
 	]]
 	const function rejoin(tail: Tail, boundary: number, boundaryWatermark: number)
-		const first = boundary + 1 - tail.offset
-		const last = tail.last - tail.offset
 		local tokenIndex = nav.realIndex
-		if first <= last then
-			table.move(tail.kinds, first, last, tokenIndex + 1, nav.tokenKinds)
-			table.move(tail.contents, first, last, tokenIndex + 1, nav.tokenContents)
-			table.move(tail.restartBrackets, first, last, tokenIndex + 1, nav.restartBrackets)
+		if boundary < tail.last then
+			const finalIndex = tokenIndex + tail.last - boundary
+			rejoinArray(nav.tokenKinds, tail.stashKinds, tail, boundary)
+			rejoinArray(nav.tokenContents, tail.stashContents, tail, boundary)
+			rejoinArray(nav.restartBrackets, tail.stashBrackets, tail, boundary)
+			rejoinArray(nav.endOffsets, tail.stashEndOffsets, tail, boundary)
+			rejoinArray(nav.restartWatermarks, tail.stashWatermarks, tail, boundary)
 			const endOffsets = nav.endOffsets
 			const restartWatermarks = nav.restartWatermarks
-			const oldEndOffsets = tail.endOffsets
-			const oldWatermarks = tail.restartWatermarks
 			const byteShift = tail.byteShift
-			for at = first, last do
-				tokenIndex += 1
-				endOffsets[tokenIndex] = oldEndOffsets[at] + byteShift
-				const watermark = oldWatermarks[at]
-				if watermark == 0 then
-					restartWatermarks[tokenIndex] = 0
-				else
-					restartWatermarks[tokenIndex] = math.max(watermark + byteShift, boundaryWatermark)
+			for movedIndex = tokenIndex + 1, finalIndex do
+				endOffsets[movedIndex] += byteShift
+				const watermark = restartWatermarks[movedIndex]
+				if watermark ~= 0 then
+					restartWatermarks[movedIndex] = math.max(watermark + byteShift, boundaryWatermark)
 				end
 			end
+			tokenIndex = finalIndex
+		else
+			-- Nothing follows the boundary, but entries the scan has not
+			-- reached yet must still go.
+			clearEntries(tokenIndex + 1, tail.last)
 		end
 		nav.rejoinStart = nav.endOffsets[nav.realIndex] + 1
 		nav.realIndex = tokenIndex
@@ -261,27 +363,46 @@ function Navigator.new(scan: ScanFunction)
 		token after it would come out of a rescan unchanged.
 	]]
 	const function tryRejoin(tail: Tail, tokenIndex: number, brackets: string, watermark: number)
-		const newEnd = nav.endOffsets[tokenIndex]
+		const endOffsets = nav.endOffsets
+		const newEnd = endOffsets[tokenIndex]
 		if newEnd + 1 < tail.suffixStart then
 			return
 		end
 		const oldEnd = newEnd - tail.byteShift
+		-- This runs for every token the resumed scan appends, so the reads
+		-- of old tokens inline the stash lookup rather than calling
+		-- oldEntry.
+		const keptCount = tail.keptCount
+		const stashedThrough = tail.stashedThrough
+		const last = tail.last
+		const stashEndOffsets = tail.stashEndOffsets
 		local cursor = tail.cursor
-		while cursor <= tail.last and tail.endOffsets[cursor - tail.offset] < oldEnd do
+		while cursor <= last do
+			const cursorEnd = if cursor > keptCount and cursor <= stashedThrough
+				then stashEndOffsets[cursor - keptCount]
+				else endOffsets[cursor]
+			if cursorEnd >= oldEnd then
+				break
+			end
 			cursor += 1
 		end
 		tail.cursor = cursor
-		if cursor > tail.last then
+		if cursor > last then
 			-- The scan moved past every cached old token, so nothing is
 			-- left to rejoin.
-			nav.tail = nil
+			dropTail()
 			return
 		end
-		const at = cursor - tail.offset
+		const stashed = cursor > keptCount and cursor <= stashedThrough
+		const at = cursor - keptCount
+		if (if stashed then stashEndOffsets[at] else endOffsets[cursor]) ~= oldEnd then
+			return
+		end
+		if (if stashed then tail.stashWatermarks[at] else nav.restartWatermarks[cursor]) == 0 then
+			return
+		end
 		if
-			tail.endOffsets[at] == oldEnd
-			and tail.restartWatermarks[at] ~= 0
-			and tail.restartBrackets[at] == brackets
+			(if stashed then tail.stashBrackets[at] else nav.restartBrackets[cursor]) == brackets
 			and historyMatches(tail, tokenIndex, cursor)
 		then
 			rejoin(tail, cursor, watermark)
@@ -313,10 +434,16 @@ function Navigator.new(scan: ScanFunction)
 			const token, content, brackets, watermark = iterate()
 			if token == nil then
 				nav.scanIterator = nil
-				nav.tail = nil
+				dropTail()
 				return
 			end
 			const tokenIndex = nav.realIndex + 1
+			-- An old token a pending tail still holds at this index must be
+			-- in the stash before the new token overwrites it.
+			const pending = nav.tail
+			if pending ~= nil and tokenIndex > pending.stashedThrough and tokenIndex <= pending.last then
+				stashAhead(pending, tokenIndex)
+			end
 			-- The index publishes per token so a scan error partway through
 			-- leaves the cache consistent with everything appended so far.
 			nav.realIndex = tokenIndex
@@ -356,60 +483,29 @@ function Navigator.new(scan: ScanFunction)
 	end
 
 	--[[
-		Copies the given range of a cache array into a fresh array starting
-		at index one.
-	]]
-	const function copyRange<T>(source: { T }, first: number, last: number): { T }
-		const copy: { T } = table.create(math.max(last - first + 1, 0))
-		table.move(source, first, last, 1, copy)
-		return copy
-	end
-
-	--[[
 		Sets the cached tokens after keptCount aside as a tail the scan of
-		the new source can rejoin, and returns it. Whichever side of the
-		split is smaller gets copied, so a tail edit copies only its few
-		tail tokens and a head edit hands the whole old cache over as the
-		tail without copying it.
+		the new source can rejoin, and returns it, or returns nil when the
+		edit left no shared suffix to rejoin in. Nothing gets copied, since
+		the old tokens stay put in the cache's arrays until the resumed scan
+		reaches them, and only those it overwrites move into the stash.
 	]]
-	const function detachTail(keptCount: number, oldSource: string, sharedPrefix: number): Tail
+	const function detachTail(keptCount: number, oldSource: string, sharedPrefix: number): Tail?
 		const sharedSuffix = commonSuffixLength(oldSource, nav.source, sharedPrefix)
-		const last = nav.realIndex
-		local kinds, contents, endOffsets = nav.tokenKinds, nav.tokenContents, nav.endOffsets
-		local brackets, watermarks = nav.restartBrackets, nav.restartWatermarks
-		local offset = 0
-		if last - keptCount <= keptCount then
-			kinds = copyRange(kinds, keptCount + 1, last)
-			contents = copyRange(contents, keptCount + 1, last)
-			endOffsets = copyRange(endOffsets, keptCount + 1, last)
-			brackets = copyRange(brackets, keptCount + 1, last)
-			watermarks = copyRange(watermarks, keptCount + 1, last)
-			offset = keptCount
-			for stale = last, keptCount + 1, -1 do
-				nav.tokenKinds[stale] = nil
-				nav.tokenContents[stale] = nil
-				nav.endOffsets[stale] = nil
-				nav.restartBrackets[stale] = nil
-				nav.restartWatermarks[stale] = nil
-			end
-		else
-			nav.tokenKinds = copyRange(kinds, 1, keptCount)
-			nav.tokenContents = copyRange(contents, 1, keptCount)
-			nav.endOffsets = copyRange(endOffsets, 1, keptCount)
-			nav.restartBrackets = copyRange(brackets, 1, keptCount)
-			nav.restartWatermarks = copyRange(watermarks, 1, keptCount)
+		const suffixStart = #nav.source - sharedSuffix + 1
+		if suffixStart > #nav.source then
+			return nil
 		end
 		return {
-			kinds = kinds,
-			contents = contents,
-			endOffsets = endOffsets,
-			restartBrackets = brackets,
-			restartWatermarks = watermarks,
-			offset = offset,
+			stashKinds = {},
+			stashContents = {},
+			stashEndOffsets = {},
+			stashBrackets = {},
+			stashWatermarks = {},
+			stashedThrough = keptCount,
 			keptCount = keptCount,
-			last = last,
+			last = nav.realIndex,
 			byteShift = #nav.source - #oldSource,
-			suffixStart = #nav.source - sharedSuffix + 1,
+			suffixStart = suffixStart,
 			cursor = keptCount + 1,
 			iterator = nav.scanIterator,
 			iteratorShift = nav.watermarkShift,
@@ -505,16 +601,18 @@ function Navigator.new(scan: ScanFunction)
 
 		-- A tail left pending by an earlier swap belongs to a source older
 		-- than the cache, so it can never rejoin this scan.
-		nav.tail = nil
+		dropTail()
 		nav.source = sourceString
 
 		-- Tokens past the restart point move aside as a tail when there is
 		-- a shared suffix for the resumed scan to rejoin them in, and are
 		-- dropped otherwise.
+		local tail: Tail? = nil
 		if nav.realIndex > restartToken and #sourceString - sharedPrefix > 0 and #oldSource - sharedPrefix > 0 then
-			const tail = detachTail(restartToken, oldSource, sharedPrefix)
-			-- An empty shared suffix leaves nothing to rejoin.
-			nav.tail = if tail.suffixStart <= #sourceString then tail else nil
+			tail = detachTail(restartToken, oldSource, sharedPrefix)
+		end
+		if tail ~= nil then
+			nav.tail = tail
 			if restartToken == 0 then
 				nav.realIndex = 0
 				nav.userIndex = 0
@@ -527,13 +625,7 @@ function Navigator.new(scan: ScanFunction)
 			resetCache()
 			return 0
 		else
-			for stale = nav.realIndex, restartToken + 1, -1 do
-				nav.tokenKinds[stale] = nil
-				nav.tokenContents[stale] = nil
-				nav.endOffsets[stale] = nil
-				nav.restartBrackets[stale] = nil
-				nav.restartWatermarks[stale] = nil
-			end
+			clearEntries(restartToken + 1, nav.realIndex)
 		end
 		nav.realIndex = restartToken
 		nav.userIndex = 0

@@ -878,6 +878,42 @@ describe("iterator contract", function()
 		expect(kind).toBe(nil)
 		expect(content).toBe("")
 	end)
+
+	it("raises a failure inside the scan once and then reads as ended", function()
+		-- A seed missing its brackets makes the scan fail before its first
+		-- token, standing in for any failure inside the scanner itself.
+		const brokenSeed: any = { previous1 = "", previous2 = "", previous3 = "" }
+		const iterator = Lexer.scanRestartable("local x = 1", 1, brokenSeed)
+		expect(function()
+			iterator()
+		end).toThrow()
+		const kind, content = iterator()
+		expect(kind).toBe(nil)
+		expect(content).toBe("")
+	end)
+
+	it("delivers every token of a long source in order", function()
+		-- Long enough that the iterator hands tokens over in many batches.
+		const source = string.rep("local value = math.floor(input * 2) -- note\n", 200)
+		const expected = {}
+		Lexer.scanEach(source, function(kind, content)
+			table.insert(expected, kind .. ":" .. content)
+		end)
+		local index = 0
+		const iterator = Lexer.scanRestartable(source, nil, nil)
+		while true do
+			const kind, content = iterator()
+			if kind == nil then
+				break
+			end
+			index += 1
+			if expected[index] ~= kind .. ":" .. content then
+				break
+			end
+		end
+		expect(index).toBe(#expected)
+		expect((iterator())).toBe(nil)
+	end)
 end)
 
 --[[
@@ -1559,5 +1595,108 @@ describe("language tables", function()
 		expect(Lexer.language.libraries.math.floor).toBe("function")
 		expect(Lexer.language.libraries.string.rep).toBe("function")
 		expect(Lexer.language.libraries.vector.create).toBe("function")
+	end)
+end)
+
+describe("common prefix and suffix", function()
+	--[[
+		Measures the shared prefix one byte at a time, as the ground truth the
+		chunked measurement must agree with.
+	]]
+	const function naivePrefix(a: string, b: string): number
+		const limit = math.min(#a, #b)
+		local matched = 0
+		while matched < limit and string.byte(a, matched + 1) == string.byte(b, matched + 1) do
+			matched += 1
+		end
+		return matched
+	end
+
+	--[[
+		Measures the shared suffix one byte at a time, kept clear of the given
+		prefix length the same way the chunked measurement is.
+	]]
+	const function naiveSuffix(a: string, b: string, prefixLength: number): number
+		const limit = math.min(#a, #b) - prefixLength
+		local matched = 0
+		while matched < limit and string.byte(a, #a - matched) == string.byte(b, #b - matched) do
+			matched += 1
+		end
+		return matched
+	end
+
+	-- Offsets that straddle every chunk size the measurements step by, so a
+	-- difference lands on, just before, and just after each chunk boundary.
+	const BOUNDARIES = { 0, 1, 2, 15, 16, 17, 255, 256, 257, 4095, 4096, 4097, 4111, 4112, 4352, 8191, 8192, 8193 }
+
+	--[[
+		Builds a body of the given length whose bytes vary, so a misaligned
+		comparison cannot pass by accident.
+	]]
+	const function body(length: number): string
+		const unit = "local value = math.floor(input * 2) -- note\n"
+		return string.sub(string.rep(unit, length // #unit + 1), 1, length)
+	end
+
+	it("finds the exact split around every chunk boundary", function()
+		for _, length in { 0, 1, 17, 300, 4100, 9000 } do
+			const base = body(length)
+			for _, at in BOUNDARIES do
+				if at < length then
+					const changed = string.sub(base, 1, at) .. "#" .. string.sub(base, at + 2)
+					expect(Navigator.commonPrefixLength(base, changed)).toBe(naivePrefix(base, changed))
+					expect(Navigator.commonPrefixLength(base, changed)).toBe(at)
+					const prefix = Navigator.commonPrefixLength(base, changed)
+					expect(Navigator.commonSuffixLength(base, changed, prefix)).toBe(naiveSuffix(base, changed, prefix))
+				end
+			end
+			-- Identical strings and strict prefixes share everything up to
+			-- the shorter length.
+			expect(Navigator.commonPrefixLength(base, base)).toBe(length)
+			expect(Navigator.commonPrefixLength(base, base .. "x")).toBe(length)
+		end
+	end)
+
+	it("finds the exact suffix around every chunk boundary from the end", function()
+		for _, length in { 1, 17, 300, 4100, 9000 } do
+			const base = body(length)
+			for _, fromEnd in BOUNDARIES do
+				if fromEnd < length then
+					const at = length - fromEnd
+					const changed = string.sub(base, 1, at - 1) .. "#" .. string.sub(base, at + 1)
+					expect(Navigator.commonSuffixLength(base, changed, 0)).toBe(naiveSuffix(base, changed, 0))
+					expect(Navigator.commonSuffixLength(base, changed, 0)).toBe(fromEnd)
+				end
+			end
+		end
+	end)
+
+	it("keeps the suffix clear of the shared prefix", function()
+		-- An insertion into a run of identical bytes matches on both sides,
+		-- so only the prefix clearance stops the suffix from overlapping it.
+		for _, length in { 16, 256, 4096, 5000 } do
+			const run = string.rep("a", length)
+			for _, insertAt in { 0, 1, length // 2, length } do
+				const inserted = string.sub(run, 1, insertAt) .. "a" .. string.sub(run, insertAt + 1)
+				const prefix = Navigator.commonPrefixLength(run, inserted)
+				expect(prefix).toBe(length)
+				expect(Navigator.commonSuffixLength(run, inserted, prefix)).toBe(naiveSuffix(run, inserted, prefix))
+				expect(Navigator.commonSuffixLength(run, inserted, prefix)).toBe(0)
+			end
+		end
+	end)
+
+	it("agrees with byte walks on random long edits", function()
+		const random = Random.new(4096)
+		for _ = 1, 200 do
+			const base = body(random:NextInteger(0, 12000))
+			const first = random:NextInteger(1, #base + 1)
+			const removed = random:NextInteger(0, 40)
+			const inserted = string.rep("x", random:NextInteger(0, 40))
+			const changed = string.sub(base, 1, first - 1) .. inserted .. string.sub(base, first + removed)
+			const prefix = Navigator.commonPrefixLength(base, changed)
+			expect(prefix).toBe(naivePrefix(base, changed))
+			expect(Navigator.commonSuffixLength(base, changed, prefix)).toBe(naiveSuffix(base, changed, prefix))
+		end
 	end)
 end)

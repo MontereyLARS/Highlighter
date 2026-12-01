@@ -392,6 +392,148 @@ describe("matchStudioSettings", function()
 	end)
 end)
 
+describe("normalize", function()
+	const RichText = require(Packages:WaitForChild("Highlighter"):WaitForChild("richtext"))
+
+	--[[
+		The normalization rule spelled out with gsub passes, which strip every
+		control character but tab and newline and expand each tab to four
+		spaces. RichText.normalize must agree with it on every input.
+	]]
+	const function reference(src: string): string
+		const stripped = string.gsub(src, "[^%C\t\n]+", "")
+		return (string.gsub(stripped, "\t", "    "))
+	end
+
+	it("agrees with the reference on every single byte value", function()
+		for byteValue = 0, 255 do
+			const src = "local a" .. string.char(byteValue) .. "= 1\n"
+			expect(RichText.normalize(src)).toBe(reference(src))
+		end
+	end)
+
+	it("strips control characters but keeps tabs as spaces and newlines", function()
+		expect(RichText.normalize("a\0b\1c\8d\11e\12f\13g\31h\127i")).toBe("abcdefghi")
+		expect(RichText.normalize("a\r\nb")).toBe("a\nb")
+		expect(RichText.normalize("\ta\t")).toBe("    a    ")
+		expect(RichText.normalize("\t\r\t")).toBe("        ")
+		expect(RichText.normalize("é🍕\128\255")).toBe("é🍕\128\255")
+	end)
+
+	it("returns clean and empty sources unchanged", function()
+		expect(RichText.normalize("")).toBe("")
+		const clean = "local x = 1\nprint(x)\n"
+		expect(RichText.normalize(clean)).toBe(clean)
+	end)
+
+	it("agrees with the reference on a source holding every byte value", function()
+		const bytes = table.create(256)
+		for byteValue = 0, 255 do
+			bytes[byteValue + 1] = string.char(byteValue)
+		end
+		const everyByte = table.concat(bytes)
+		expect(RichText.normalize(everyByte)).toBe(reference(everyByte))
+		expect(RichText.normalize(string.rep(everyByte, 3))).toBe(reference(string.rep(everyByte, 3)))
+	end)
+
+	it("agrees with the reference on random mixes of clean and control bytes", function()
+		const random = Random.new(20261130)
+		const alphabet = { "a", " ", "\n", "\t", "\r", "\0", "\127", "\31", "\11", "é", "<", "-" }
+		for _ = 1, 300 do
+			const length = random:NextInteger(0, 80)
+			const pieces = table.create(length)
+			for index = 1, length do
+				-- Mostly clean bytes, so many sources need no stripping at all.
+				if random:NextNumber() < 0.85 then
+					pieces[index] = alphabet[random:NextInteger(1, 3)]
+				else
+					pieces[index] = alphabet[random:NextInteger(1, #alphabet)]
+				end
+			end
+			const src = table.concat(pieces)
+			expect(RichText.normalize(src)).toBe(reference(src))
+		end
+	end)
+end)
+
+describe("resumeTokens", function()
+	const RichText = require(Packages:WaitForChild("Highlighter"):WaitForChild("richtext"))
+	const Lexer = require(Packages:WaitForChild("Highlighter"):WaitForChild("lexer"))
+
+	--[[
+		Hotswaps a navigator that fully scanned oldSrc over to newSrc through
+		resumeTokens and returns the start line along with every delivered
+		token joined, so two resumes can be compared whole.
+	]]
+	const function resume(oldSrc: string, newSrc: string, lineCount: number?): (number, string)
+		const navigator = Lexer.navigator()
+		navigator:SetSource(oldSrc)
+		local drained = 0
+		while navigator:Next() ~= nil do
+			drained += 1
+		end
+		const tokens, startLine = RichText.resumeTokens(navigator, newSrc, true, nil, lineCount)
+		const pieces = {}
+		if tokens ~= nil then
+			for kind, content in tokens do
+				table.insert(pieces, kind .. ":" .. content)
+			end
+		end
+		return startLine, table.concat(pieces, "|")
+	end
+
+	--[[
+		Asserts that handing resumeTokens the exact line count changes nothing
+		about where the rebuild starts or what it delivers.
+	]]
+	const function expectSameWithLineCount(oldSrc: string, newSrc: string)
+		const lineCount = select(2, string.gsub(newSrc, "\n", "")) + 1
+		const plainLine, plainTokens = resume(oldSrc, newSrc, nil)
+		const countedLine, countedTokens = resume(oldSrc, newSrc, lineCount)
+		expect(countedLine).toBe(plainLine)
+		expect(countedTokens).toBe(plainTokens)
+	end
+
+	const LINES = string.rep("local value = math.floor(input * 2)\nprint(value)\n\n", 30)
+
+	it("starts at the same line when told the line count", function()
+		expectSameWithLineCount(LINES .. "local tail = 1\n", LINES .. "local tail = 2\n")
+		expectSameWithLineCount(LINES, LINES .. "\n")
+		expectSameWithLineCount(LINES, LINES .. "x")
+		expectSameWithLineCount(LINES .. "x", LINES)
+		expectSameWithLineCount("local head = 1\n" .. LINES, "local head = 2\n" .. LINES)
+		expectSameWithLineCount(LINES, LINES)
+	end)
+
+	it("starts at the same line when the edited line is very long", function()
+		const longLine = "local long = " .. string.rep("1 + ", 300) .. "1"
+		expectSameWithLineCount(LINES .. longLine .. " -- a", LINES .. longLine .. " -- b")
+		expectSameWithLineCount(LINES .. longLine, LINES .. longLine .. "\n")
+		expectSameWithLineCount(longLine .. "\n" .. longLine .. " x", longLine .. "\n" .. longLine .. " y")
+	end)
+
+	it("starts at the same line in a source with no line feeds", function()
+		const oneLine = "local a = 1 " .. string.rep("local b = 2 ", 20)
+		expectSameWithLineCount(oneLine .. "x", oneLine .. "y")
+		const longOneLine = string.rep("local b = 2 ", 100)
+		expectSameWithLineCount(longOneLine .. "x", longOneLine .. "y")
+	end)
+
+	it("starts at the same line across random edits near the end", function()
+		const random = Random.new(512)
+		for _ = 1, 100 do
+			local source = string.sub(LINES, 1, random:NextInteger(1, #LINES))
+			if random:NextNumber() < 0.3 then
+				source ..= string.rep("z", random:NextInteger(400, 700))
+			end
+			const at = random:NextInteger(math.max(1, #source - 80), #source + 1)
+			const insert = ({ "x", "\n", "\n\n", " ", "--", '"' })[random:NextInteger(1, 6)]
+			const edited = string.sub(source, 1, at - 1) .. insert .. string.sub(source, at)
+			expectSameWithLineCount(source, edited)
+		end
+	end)
+end)
+
 describe("lineShift", function()
 	const RichText = require(Packages:WaitForChild("Highlighter"):WaitForChild("richtext"))
 

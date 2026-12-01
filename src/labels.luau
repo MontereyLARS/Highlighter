@@ -294,13 +294,16 @@ const function populateLabels(props: types.HighlightProps)
 	-- Luau cannot assign properties through a union of instance types, so writes
 	-- go through this narrowed alias. TextBox shares every property written here.
 	-- The textObject text always matches the normalized source, and each exit
-	-- below writes it as its very last step. Under immediate signal behavior
-	-- that write runs the Text handler, and with it a nested populate, before
-	-- it returns. Only a finished build, with the folder healed, the labels
-	-- moved, and every cache current, lets the nested call take its early
-	-- return. A write any earlier let a nested call rebuild a healed folder
-	-- from scratch, after which this call moved the fresh labels a second time
-	-- from its stale idea of the previous source.
+	-- below writes it as its very last step. The write only goes through when
+	-- the text differs, since an identical write fires no change signals and
+	-- leaves a TextBox cursor and selection alone, yet still pays to hand the
+	-- whole source back to the engine, which costs more than reading it. Under
+	-- immediate signal behavior that write runs the Text handler, and with it
+	-- a nested populate, before it returns. Only a finished build, with the
+	-- folder healed, the labels moved, and every cache current, lets the
+	-- nested call take its early return. A write any earlier let a nested call
+	-- rebuild a healed folder from scratch, after which this call moved the
+	-- fresh labels a second time from its stale idea of the previous source.
 	const writableTextObject = textObject :: TextLabel
 
 	-- Empty sources blank the existing labels and skip the lexer entirely.
@@ -312,7 +315,9 @@ const function populateLabels(props: types.HighlightProps)
 		end
 		blankLabelsFrom(data, 1)
 		data.LineCount = 0
-		writableTextObject.Text = src
+		if textObject.Text ~= src then
+			writableTextObject.Text = src
+		end
 		return
 	end
 
@@ -457,8 +462,15 @@ const function populateLabels(props: types.HighlightProps)
 	-- the rejoin on carry over from the moved cache without rebuilding.
 	-- Hotswapping an unchanged source keeps the whole cache, which is what
 	-- force updates from theme and customLang changes drain.
-	const tokens, startLine, carriedLine =
-		RichText.resumeTokens(data.Navigator, src, canSkipLines, if lineShift ~= nil then lineShift.firstByte else nil)
+	-- The line count is only exact once the shift has measured the edit, so
+	-- it is only handed on then.
+	const tokens, startLine, carriedLine = RichText.resumeTokens(
+		data.Navigator,
+		src,
+		canSkipLines,
+		if lineShift ~= nil then lineShift.firstByte else nil,
+		if lineShift ~= nil then lineCount else nil
+	)
 
 	local lastLine = RichText.buildLines({
 		src = src,
@@ -504,7 +516,9 @@ const function populateLabels(props: types.HighlightProps)
 	-- depends on the line count, so nothing needs realigning here.
 	blankLabelsFrom(data, lastLine + 1)
 
-	writableTextObject.Text = src
+	if textObject.Text ~= src then
+		writableTextObject.Text = src
+	end
 end
 
 --[[
