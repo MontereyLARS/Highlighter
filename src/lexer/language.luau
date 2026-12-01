@@ -190,6 +190,7 @@ const Language: LanguageTable = {
 			bor = "function",
 			btest = "function",
 			bxor = "function",
+			byteswap = "function",
 			countlz = "function",
 			countrz = "function",
 			extract = "function",
@@ -217,6 +218,8 @@ const Language: LanguageTable = {
 			readu32 = "function",
 			readu8 = "function",
 			readstring = "function",
+			readvectorf32x2 = "function",
+			readvectorf32x3 = "function",
 			tostring = "function",
 			writef32 = "function",
 			writef64 = "function",
@@ -227,11 +230,14 @@ const Language: LanguageTable = {
 			writeu16 = "function",
 			writeu32 = "function",
 			writeu8 = "function",
+			writevectorf32x2 = "function",
+			writevectorf32x3 = "function",
 		},
 
 		coroutine = {
 			close = "function",
 			create = "function",
+			finally = "function",
 			isyieldable = "function",
 			resume = "function",
 			running = "function",
@@ -241,6 +247,7 @@ const Language: LanguageTable = {
 		},
 
 		debug = {
+			dumpcodesize = "function",
 			dumpheap = "function",
 			getmemorycategory = "function",
 			info = "function",
@@ -267,6 +274,9 @@ const Language: LanguageTable = {
 			floor = "function",
 			fmod = "function",
 			frexp = "function",
+			isfinite = "function",
+			isinf = "function",
+			isnan = "function",
 			ldexp = "function",
 			lerp = "function",
 			log10 = "function",
@@ -288,8 +298,13 @@ const Language: LanguageTable = {
 			tan = "function",
 			tanh = "function",
 
+			e = "number",
 			huge = "number",
+			nan = "number",
+			phi = "number",
 			pi = "number",
+			sqrt2 = "number",
+			tau = "number",
 		},
 
 		os = {
@@ -361,6 +376,7 @@ const Language: LanguageTable = {
 			cross = "function",
 			dot = "function",
 			floor = "function",
+			lerp = "function",
 			magnitude = "function",
 			max = "function",
 			min = "function",
@@ -404,6 +420,8 @@ const Language: LanguageTable = {
 			fromEulerAnglesYXZ = "function",
 			fromMatrix = "function",
 			fromOrientation = "function",
+			fromRotationBetweenVectors = "function",
+			lookAlong = "function",
 			lookAt = "function",
 			new = "function",
 
@@ -430,6 +448,8 @@ const Language: LanguageTable = {
 			fromAssetId = "function",
 			fromObject = "function",
 			fromUri = "function",
+
+			none = "Content",
 		},
 
 		DateTime = {
@@ -463,6 +483,7 @@ const Language: LanguageTable = {
 		},
 
 		Instance = {
+			fromExisting = "function",
 			new = "function",
 		},
 
