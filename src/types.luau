@@ -90,7 +90,8 @@ export type ObjectData = {
 	Navigator: TokenNavigator?,
 	-- How many lines Text holds, which is how many rich lines the latest
 	-- build left in RichLines. An empty source counts zero, since it has no
-	-- labels for an edit to move.
+	-- labels for an edit to move. Labels up to LineCount are visible, and
+	-- every label past it is a hidden, blank spare.
 	LineCount: number,
 	-- The measured line height and the text settings it was measured for,
 	-- or nil until a measurement succeeds.

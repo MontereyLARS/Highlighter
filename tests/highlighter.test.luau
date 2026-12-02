@@ -204,7 +204,7 @@ describe("buildRichTextLines", function()
 
 	it("colors customLang words with the custom color", function()
 		const lines = Highlighter.buildRichTextLines({
-			src = "myFunc(1)",
+			src = "myFunc(a)",
 			customLang = { myFunc = "custom" },
 		})
 		expect(string.find(lines[1], hexFor("custom"), 1, true) ~= nil).toBe(true)
@@ -214,7 +214,7 @@ describe("buildRichTextLines", function()
 		-- The lexer folds trailing whitespace into token contents, so the word
 		-- arrives as "myFunc\n" on line one and "myFunc " on line two.
 		const lines = Highlighter.buildRichTextLines({
-			src = "myFunc\nmyFunc (1)",
+			src = "myFunc\nmyFunc (a)",
 			customLang = { myFunc = "custom" },
 		})
 		expect(string.find(lines[1], hexFor("custom"), 1, true) ~= nil).toBe(true)

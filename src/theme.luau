@@ -53,10 +53,10 @@ const Theme = {
 		-- here keep those groupings.
 		["bool"] = Color3.fromRGB(242, 186, 42),
 		["nil"] = Color3.fromRGB(242, 186, 42),
-		["functionName"] = Color3.fromRGB(253, 251, 172),
-		["method"] = Color3.fromRGB(253, 251, 172),
-		["property"] = Color3.fromRGB(97, 161, 241),
-		["custom"] = Color3.fromRGB(158, 119, 255),
+		["functionName"] = Color3.fromRGB(250, 228, 170),
+		["method"] = Color3.fromRGB(250, 228, 170),
+		["property"] = Color3.fromRGB(112, 160, 255),
+		["custom"] = Color3.fromRGB(242, 186, 42),
 	} :: { [string]: Color3 },
 }
 

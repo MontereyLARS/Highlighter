@@ -218,7 +218,7 @@ describe("highlight", function()
 			sizeChanges += 1
 		end)
 
-		-- Remove lines a few times so each edit leaves more blank spares.
+		-- Remove lines a few times so each edit leaves more hidden spares.
 		for remaining = 20, 5, -5 do
 			textObject.Text = string.rep("local x = 1\n", remaining) .. "local x = 1"
 			task.wait()
@@ -236,6 +236,56 @@ describe("highlight", function()
 		const pitch = linePitch()
 		const labels = getLineLabels(textObject)
 		expect(math.abs(labels[6].Position.Y.Offset - 5 * pitch) < 0.01).toBe(true)
+	end)
+
+	-- Spare labels used to stay full size after a shrink with only their
+	-- text blanked, so an automatically sized textObject kept the height of
+	-- the largest source it had ever held.
+	it("shrinks an automatically sized textObject when lines are removed", function()
+		const pitch = linePitch()
+		const textObject = makeTextObject(string.rep("local x = 1\n", 39) .. "local x = 1", "TextBox")
+		textObject.AutomaticSize = Enum.AutomaticSize.Y
+		textObject.Size = UDim2.fromOffset(400, 0)
+		Highlighter.highlight({ textObject = textObject })
+		const grown = waitUntil(function()
+			return textObject.AbsoluteSize.Y > 30 * pitch
+		end)
+		expect(grown).toBe(true)
+
+		textObject.Text = "local x = 1\nlocal x = 1"
+		const shrunk = waitUntil(function()
+			return textObject.AbsoluteSize.Y < 3 * pitch
+		end)
+		expect(shrunk).toBe(true)
+
+		-- Inserting lines in the middle pulls hidden spares into the gap,
+		-- and those have to count toward the size again.
+		textObject.Text = "local x = 1\n" .. string.rep("print(1)\n", 9) .. "local x = 1"
+		const regrown = waitUntil(function()
+			return textObject.AbsoluteSize.Y > 10 * pitch and textObject.AbsoluteSize.Y < 12 * pitch
+		end)
+		expect(regrown).toBe(true)
+	end)
+
+	it("shrinks an automatically sized textObject when every line is deleted", function()
+		const pitch = linePitch()
+		const textObject = makeTextObject(string.rep("local x = 1\n", 39) .. "local x = 1", "TextBox")
+		textObject.AutomaticSize = Enum.AutomaticSize.Y
+		textObject.Size = UDim2.fromOffset(400, 0)
+		Highlighter.highlight({ textObject = textObject })
+		const grown = waitUntil(function()
+			return textObject.AbsoluteSize.Y > 30 * pitch
+		end)
+		expect(grown).toBe(true)
+
+		textObject.Text = ""
+		const shrunk = waitUntil(function()
+			return textObject.AbsoluteSize.Y < 2 * pitch
+		end)
+		expect(shrunk).toBe(true)
+		for _, lineLabel in getLineLabels(textObject) do
+			expect(lineLabel.Visible).toBe(false)
+		end
 	end)
 
 	it("writes colored rich text into the line labels", function()
@@ -373,7 +423,7 @@ describe("automatic updates", function()
 		end
 	end)
 
-	it("blanks trailing labels for reuse instead of destroying them", function()
+	it("hides trailing labels for reuse instead of destroying them", function()
 		const textObject = makeTextObject("local a = 1\nlocal b = 2\nlocal c = 3")
 		Highlighter.highlight({ textObject = textObject })
 
@@ -384,6 +434,7 @@ describe("automatic updates", function()
 			return thirdLabel.Text == ""
 		end)
 		expect(blanked).toBe(true)
+		expect(thirdLabel.Visible).toBe(false)
 		expect(thirdLabel.Parent).never.toBe(nil)
 
 		textObject.Text = "local a = 1\nlocal b = 2\nprint(3)"
@@ -391,6 +442,7 @@ describe("automatic updates", function()
 			return thirdLabel.Text ~= ""
 		end)
 		expect(refilled).toBe(true)
+		expect(thirdLabel.Visible).toBe(true)
 		expect(getLineLabels(textObject)[3]).toBe(thirdLabel)
 	end)
 
@@ -407,7 +459,7 @@ describe("automatic updates", function()
 	end)
 
 	it("applies a new customLang on a repeated highlight call", function()
-		const textObject = makeTextObject("myFunc(1)")
+		const textObject = makeTextObject("myFunc(a)")
 		Highlighter.highlight({ textObject = textObject })
 
 		const customColor = Highlighter.getTokenColor("custom")
@@ -593,7 +645,8 @@ describe("incremental rescans", function()
 		Compares every line label of textObject against a reference object
 		showing the same text, returning a description of the first
 		difference or nil when they agree. Labels past the reference's last
-		line must be blank, and every label's name must match its slot.
+		line must be blank and hidden, labels up to it must be visible, and
+		every label's name must match its slot.
 	]]
 	const function labelMismatch(textObject: Instance, reference: Instance): string?
 		const labels = getLineLabels(textObject)
@@ -606,6 +659,8 @@ describe("incremental rescans", function()
 				return `line {lineNumber} reads {lineLabel.Text} instead of {referenceLabel.Text}`
 			elseif lineLabel.Position ~= referenceLabel.Position or lineLabel.Size ~= referenceLabel.Size then
 				return `line {lineNumber} sits at {lineLabel.Position} instead of {referenceLabel.Position}`
+			elseif not lineLabel.Visible then
+				return `line {lineNumber} is hidden`
 			end
 		end
 		const folder = textObject:FindFirstChild("SyntaxHighlights") :: Instance
@@ -622,6 +677,8 @@ describe("incremental rescans", function()
 			const referenceLabel: TextLabel? = referenceLabels[lineNumber]
 			if referenceLabel == nil and lineLabel.Text ~= "" then
 				return `line {lineNumber} past the end still reads {lineLabel.Text}`
+			elseif referenceLabel == nil and lineLabel.Visible then
+				return `line {lineNumber} past the end is still visible`
 			end
 		end
 		return nil
@@ -803,7 +860,7 @@ describe("incremental rescans", function()
 	end)
 
 	it("drains cached tokens with no rescan when only customLang changes", function()
-		const textObject = makeTextObject("myFunc(1)")
+		const textObject = makeTextObject("myFunc(a)")
 		const spyLexer, scanStarts = Spies.lexerWithScanSpy()
 		Highlighter.highlight({ textObject = textObject, lexer = spyLexer })
 
@@ -994,6 +1051,7 @@ describe("incremental rescans", function()
 			return firstLabel.Text == ""
 		end)
 		expect(blanked).toBe(true)
+		expect(firstLabel.Visible).toBe(false)
 
 		-- Text sharing a prefix with the pre blank source must not let the
 		-- navigator's stale cache vouch for labels that are now empty.
@@ -1002,6 +1060,7 @@ describe("incremental rescans", function()
 			return firstLabel.Text ~= ""
 		end)
 		expect(refilled).toBe(true)
+		expect(firstLabel.Visible).toBe(true)
 	end)
 
 	it("matches a full rescan when the dirty line starts inside a token", function()

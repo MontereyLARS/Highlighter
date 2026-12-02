@@ -196,18 +196,43 @@ const function restyleLabels(textObject: types.TextObject)
 end
 
 --[[
-	Blanks every label from firstLine onward and drops its cached rich line,
-	so the source can grow back into the labels later and a regrown line
-	always rebuilds instead of trusting a stale cache entry. Labels that are
-	already empty skip the write.
+	Hides and blanks the labels from firstLine through lastLine and drops
+	their cached rich lines. The labels stay in the folder as spares the
+	source can grow back into, and a regrown line always rebuilds instead of
+	trusting a stale cache entry. A blank label still has its full size and
+	position, so it would stretch an automatically sized textObject down to
+	the old last line, while a hidden one stops counting toward the size and
+	stops rendering. Every label past the line count is already hidden, so
+	callers only pass labels that were showing, which keeps an edit's cost
+	independent of how many spares a once larger source left behind.
 ]]
-const function blankLabelsFrom(data: types.ObjectData, firstLine: number)
+const function hideLabels(data: types.ObjectData, firstLine: number, lastLine: number)
 	const lineLabels = data.Labels
 	const richLines = data.RichLines
-	for l = firstLine, #lineLabels do
+	for l = firstLine, lastLine do
 		richLines[l] = nil
-		if lineLabels[l].Text ~= "" then
-			lineLabels[l].Text = ""
+		-- A folder heal clears the labels, so the range can hold no label.
+		-- The array's indexer claims every read succeeds, so the annotation
+		-- widens the result back to optional for the check.
+		const lineLabel: TextLabel? = lineLabels[l]
+		if lineLabel ~= nil then
+			lineLabel.Visible = false
+			lineLabel.Text = ""
+		end
+	end
+end
+
+--[[
+	Shows the hidden spare labels from firstLine through lastLine once the
+	source grows back into them. Labels built fresh start out visible, so a
+	missing label in the range needs nothing.
+]]
+const function showLabels(data: types.ObjectData, firstLine: number, lastLine: number)
+	const lineLabels = data.Labels
+	for l = firstLine, lastLine do
+		const lineLabel: TextLabel? = lineLabels[l]
+		if lineLabel ~= nil then
+			lineLabel.Visible = true
 		end
 	end
 end
@@ -306,14 +331,14 @@ const function populateLabels(props: types.HighlightProps)
 	-- fresh labels a second time from its stale idea of the previous source.
 	const writableTextObject = textObject :: TextLabel
 
-	-- Empty sources blank the existing labels and skip the lexer entirely.
-	-- The navigator resets too, since the blanked labels no longer reflect
+	-- Empty sources hide the existing labels and skip the lexer entirely.
+	-- The navigator resets too, since the hidden labels no longer reflect
 	-- its cached tokens and a later edit must not skip lines on their word.
 	if src == "" then
 		if data.Navigator ~= nil then
 			data.Navigator:SetSource("")
 		end
-		blankLabelsFrom(data, 1)
+		hideLabels(data, 1, previousLineCount)
 		data.LineCount = 0
 		if textObject.Text ~= src then
 			writableTextObject.Text = src
@@ -412,6 +437,9 @@ const function populateLabels(props: types.HighlightProps)
 		lineShift = RichText.lineShift(previousSrc, src, previousLineCount)
 	end
 	local lineCount = previousLineCount
+	-- Labels up to this line are visible and every one after it is hidden,
+	-- which the end of the build reconciles against the new last line.
+	local shownCount = previousLineCount
 	if lineShift ~= nil then
 		const lineDelta = lineShift.lineDelta
 		lineCount = previousLineCount + lineDelta
@@ -420,10 +448,12 @@ const function populateLabels(props: types.HighlightProps)
 			const firstOld = firstNew - lineDelta
 			local moveFrom, moveTo
 			if lineDelta > 0 then
-				-- Spare labels past the old end, blank from an earlier
-				-- shrink, fill the gap the moved lines open up. Missing
-				-- spares leave holes there, which the rebuild fills, since
-				-- the gap holds the lines the edit inserted.
+				-- Spare labels past the old end, hidden and blank from an
+				-- earlier shrink, fill the gap the moved lines open up and
+				-- show again there, so every label up to the new end is
+				-- visible. Missing spares leave holes there, which the
+				-- rebuild fills, since the gap holds the lines the edit
+				-- inserted.
 				const spares = table.move(lineLabels, previousLineCount + 1, previousLineCount + lineDelta, 1, {})
 				table.move(lineLabels, firstOld, previousLineCount, firstNew)
 				table.move(richLines, firstOld, previousLineCount, firstNew)
@@ -431,10 +461,12 @@ const function populateLabels(props: types.HighlightProps)
 				for lineNumber = firstOld, firstNew - 1 do
 					richLines[lineNumber] = nil
 				end
+				showLabels(data, firstOld, firstNew - 1)
+				shownCount = lineCount
 				moveFrom, moveTo = firstOld, lineCount
 			else
-				-- The labels of the removed lines go past the new end, where
-				-- the blanking below empties them for reuse.
+				-- The labels of the removed lines go past the new end, still
+				-- visible, where the hiding below empties them for reuse.
 				const removed = -lineDelta
 				const displacedLabels = table.move(lineLabels, firstNew, firstOld - 1, 1, {})
 				const displacedLines = table.move(richLines, firstNew, firstOld - 1, 1, {})
@@ -511,10 +543,13 @@ const function populateLabels(props: types.HighlightProps)
 	end
 	data.LineCount = lastLine
 
-	-- Labels beyond the last source line are emptied rather than destroyed,
-	-- so they can be reused when the source grows again. Line geometry never
-	-- depends on the line count, so nothing needs realigning here.
-	blankLabelsFrom(data, lastLine + 1)
+	-- Labels beyond the last source line are hidden rather than destroyed,
+	-- so they can be reused when the source grows again, and spares the
+	-- source grew back into show again. Only labels whose side of the last
+	-- line changed get a write. Line geometry never depends on the line
+	-- count, so nothing needs realigning here.
+	hideLabels(data, lastLine + 1, shownCount)
+	showLabels(data, shownCount + 1, lastLine)
 
 	if textObject.Text ~= src then
 		writableTextObject.Text = src
