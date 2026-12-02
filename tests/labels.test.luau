@@ -1077,6 +1077,130 @@ describe("incremental rescans", function()
 	end)
 end)
 
+describe("incremental rescans through a lexer whose tokens differ from the source", function()
+	const RichTextModule = require(Packages:WaitForChild("Highlighter"):WaitForChild("richtext"))
+	const VisibleSpaces = require(script.Parent:WaitForChild("visibleSpaces"))
+
+	--[[
+		Highlights a reference object showing source through a full scan of
+		the given lexer, leaving its navigator behind.
+	]]
+	const function makeReference(source: string, lexer: any): TextLabel
+		const reference = makeTextObject(source)
+		Highlighter.highlight({ textObject = reference, lexer = { scan = lexer.scan } })
+		return reference
+	end
+
+	--[[
+		Returns a description of the first line whose label text differs
+		between the two objects, or nil when every line agrees and the edited
+		object shows no more lines than the reference.
+	]]
+	const function textMismatch(textObject: Instance, reference: Instance): string?
+		const labels = getLineLabels(textObject)
+		const referenceLabels = getLineLabels(reference)
+		for lineNumber, referenceLabel in referenceLabels do
+			const lineLabel: TextLabel? = labels[lineNumber]
+			if lineLabel == nil or not lineLabel.Visible then
+				return `line {lineNumber} is missing`
+			elseif lineLabel.Text ~= referenceLabel.Text then
+				return `line {lineNumber} reads {lineLabel.Text} instead of {referenceLabel.Text}`
+			end
+		end
+		for lineNumber, lineLabel in labels do
+			if referenceLabels[lineNumber] == nil and lineLabel.Visible then
+				return `line {lineNumber} past the end is still visible`
+			end
+		end
+		return nil
+	end
+
+	--[[
+		Highlights the first source through the lexer, edits through the rest,
+		and returns the first difference from a fresh full scan of the edited
+		source, or nil when every edit matched.
+	]]
+	const function firstMismatch(lexer: any, sources: { string }): string?
+		const textObject = makeTextObject(sources[1])
+		Highlighter.highlight({ textObject = textObject, lexer = lexer })
+		for step = 2, #sources do
+			textObject.Text = sources[step]
+			const reference = makeReference(sources[step], lexer)
+			local mismatch: string? = nil
+			waitUntil(function()
+				mismatch = textMismatch(textObject, reference)
+				return mismatch == nil
+			end, 0.5)
+			const referenceGui = reference.Parent :: Instance
+			referenceGui:Destroy()
+			if mismatch ~= nil then
+				return `{mismatch} after editing to source {step}`
+			end
+		end
+		return nil
+	end
+
+	it("matches a full rescan through scripted edits when spans are reported", function()
+		expect(firstMismatch(VisibleSpaces.lexer(VisibleSpaces.DOT), VisibleSpaces.scriptedSources())).toBe(nil)
+	end)
+
+	it("matches a full rescan through scripted edits when transformed tokens hold line feeds", function()
+		const lexer = VisibleSpaces.lexer(VisibleSpaces.WHOLE_TOKENS)
+		expect(firstMismatch(lexer, VisibleSpaces.scriptedSources())).toBe(nil)
+	end)
+
+	it("matches a full rescan through scripted edits with a glyph that keeps token lengths", function()
+		expect(firstMismatch(VisibleSpaces.lexer(VisibleSpaces.ONE_BYTE), VisibleSpaces.scriptedSources())).toBe(nil)
+	end)
+
+	it("shows wrong lines without spans, which shows the comparison catches the bug", function()
+		expect(firstMismatch(VisibleSpaces.lexer(VisibleSpaces.NO_SPANS), VisibleSpaces.scriptedSources())).never.toBe(
+			nil
+		)
+	end)
+
+	it("carries lines past the edit over without rebuilding them when spans are reported", function()
+		const lexer = VisibleSpaces.lexer(VisibleSpaces.DOT)
+		const source = VisibleSpaces.scriptedSources()[1]
+		const textObject = makeTextObject(source)
+		Highlighter.highlight({ textObject = textObject, lexer = lexer })
+
+		-- buildLines reads sanitize through the module table, so swapping it
+		-- records every content the rebuild passes through.
+		const newSource = string.gsub(source, "player.DisplayName", "player.Name", 1)
+		const realSanitize = RichTextModule.sanitize
+		const sanitized: { string } = {}
+		RichTextModule.sanitize = function(text: string): string
+			table.insert(sanitized, text)
+			return realSanitize(text)
+		end
+		const ok, err = pcall(function()
+			textObject.Text = newSource
+			task.wait()
+		end)
+		RichTextModule.sanitize = realSanitize
+		if not ok then
+			error(err)
+		end
+
+		-- The rebuild reaches the edited line but none of the lines far
+		-- below it, which carry over.
+		local sawEditedLine, sawCarriedLine = false, false
+		for _, text in sanitized do
+			if string.find(text, "Name", 1, true) ~= nil then
+				sawEditedLine = true
+			elseif string.find(text, "value20", 1, true) ~= nil then
+				sawCarriedLine = true
+			end
+		end
+		expect(sawEditedLine).toBe(true)
+		expect(sawCarriedLine).toBe(false)
+
+		const reference = makeReference(newSource, lexer)
+		expect(textMismatch(textObject, reference)).toBe(nil)
+	end)
+end)
+
 describe("cleanup", function()
 	it("removes labels and stops updating", function()
 		const textObject = makeTextObject("local x = 1")

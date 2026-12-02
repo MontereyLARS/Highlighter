@@ -534,6 +534,266 @@ describe("resumeTokens", function()
 	end)
 end)
 
+describe("resumeTokens with token text that differs from the source", function()
+	const RichText = require(Packages:WaitForChild("Highlighter"):WaitForChild("richtext"))
+	const VisibleSpaces = require(script.Parent:WaitForChild("visibleSpaces"))
+
+	type Replay = {
+		-- The first difference from a full build, or nil when every line of
+		-- every source matched.
+		mismatch: string?,
+		-- How many edits carried lines over instead of rebuilding them.
+		carryEdits: number,
+		-- How many lines those edits carried over in all.
+		carriedLines: number,
+	}
+
+	--[[
+		Replays a run of sources through resumeTokens and buildLines the way
+		label population does, keeping each build's lines, moving them with
+		the line shift, and carrying lines over when resumeTokens says to.
+		After every source, each line has to match a fresh full build of that
+		source through the same lexer. The run yields now and then, since a
+		long one would otherwise hold up the test runner's plugin thread.
+	]]
+	const function replay(lexer: any, sources: { string }): Replay
+		const navigator = lexer.navigator()
+		local lines: { string } = {}
+		local lineCount = 0
+		local previous = ""
+		local carryEdits, carriedLines = 0, 0
+		for step, source in sources do
+			if step % 20 == 0 then
+				task.wait()
+			end
+			if source == "" then
+				-- Population blanks every label and resets the navigator.
+				navigator:SetSource("")
+				lines, lineCount, previous = {}, 0, ""
+				continue
+			end
+			-- The first build trusts nothing, like the first populate.
+			const canSkip = step > 1
+			local shift: any = nil
+			if canSkip and previous ~= "" then
+				shift = RichText.lineShift(previous, source, lineCount)
+			end
+			local newCount = lineCount
+			local nextLines: { string } = table.clone(lines)
+			if shift ~= nil then
+				-- Lines before the edit stay where they were, the gap an
+				-- insertion opens starts out empty, and the lines from the
+				-- shift's first line on move with it.
+				newCount = lineCount + shift.lineDelta
+				const keptThrough = math.min(shift.firstLine, shift.firstLine - shift.lineDelta) - 1
+				nextLines = table.move(lines, 1, keptThrough, 1, {})
+				table.move(lines, shift.firstLine - shift.lineDelta, lineCount, shift.firstLine, nextLines)
+			end
+			const tokens, startLine, carriedLine = RichText.resumeTokens(
+				navigator,
+				source,
+				canSkip,
+				if shift ~= nil then shift.firstByte else nil,
+				if shift ~= nil then newCount else nil
+			)
+			local lastLine = RichText.buildLines({
+				src = source,
+				lexer = lexer,
+				tokens = tokens,
+				startLine = startLine,
+				alwaysTagText = true,
+				onLine = function(lineNumber: number, richText: string)
+					nextLines[lineNumber] = richText
+				end,
+			})
+			if carriedLine ~= nil then
+				carryEdits += 1
+				carriedLines += newCount - carriedLine + 1
+				lastLine = newCount
+			end
+			for lineNumber = lastLine + 1, math.max(#nextLines, lineCount) do
+				nextLines[lineNumber] = nil
+			end
+
+			const expected = Highlighter.buildRichTextLines({ src = source, lexer = lexer })
+			if lastLine ~= #expected then
+				return {
+					mismatch = `source {step} builds {lastLine} lines instead of {#expected}`,
+					carryEdits = carryEdits,
+					carriedLines = carriedLines,
+				}
+			end
+			for lineNumber, expectedLine in expected do
+				if nextLines[lineNumber] ~= expectedLine then
+					return {
+						mismatch = `source {step} line {lineNumber} reads {nextLines[lineNumber]} instead of {expectedLine}`,
+						carryEdits = carryEdits,
+						carriedLines = carriedLines,
+					}
+				end
+			end
+			lines, lineCount, previous = nextLines, lastLine, source
+		end
+		navigator:Destroy()
+		return { mismatch = nil, carryEdits = carryEdits, carriedLines = carriedLines }
+	end
+
+	-- Pieces the random edits insert. They lean on spaces, line feeds next
+	-- to spaces, and the brackets that open and close long comments and
+	-- strings, since those move token boundaries furthest.
+	const PIECES = {
+		" ",
+		"  ",
+		"    ",
+		" \n",
+		"\n    ",
+		"\n",
+		"x",
+		"local extra = 1  \n",
+		"--[[",
+		"]]",
+		"[[",
+		'"',
+		"`",
+		"--  ",
+		"function f(a: number)\n    ",
+		"end\n",
+	}
+
+	--[[
+		Returns a run of sources made by applying random edits to the given
+		one: insertions, deletions, and duplicated lines.
+	]]
+	const function randomSources(seed: number, source: string, count: number): { string }
+		const random = Random.new(seed)
+		const sources = { source }
+		for _ = 1, count do
+			const at = random:NextInteger(1, #source + 1)
+			const roll = random:NextNumber()
+			if roll < 0.5 then
+				const piece = PIECES[random:NextInteger(1, #PIECES)]
+				source = string.sub(source, 1, at - 1) .. piece .. string.sub(source, at)
+			elseif roll < 0.85 then
+				const finish = math.min(#source, at + random:NextInteger(0, 20))
+				source = string.sub(source, 1, at - 1) .. string.sub(source, finish + 1)
+			else
+				const lineStart = string.find(source, "\n", at, true)
+				if lineStart ~= nil then
+					const lineEnd = string.find(source, "\n", lineStart + 1, true) or #source
+					source = string.sub(source, 1, lineEnd)
+						.. string.sub(source, lineStart + 1, lineEnd)
+						.. string.sub(source, lineEnd + 1)
+				end
+			end
+			table.insert(sources, source)
+		end
+		return sources
+	end
+
+	const SCRIPTED = VisibleSpaces.scriptedSources()
+	const RANDOM = randomSources(2024, SCRIPTED[1], 150)
+
+	it("matches a full build through scripted edits when spans are reported", function()
+		const result = replay(VisibleSpaces.lexer(VisibleSpaces.DOT), SCRIPTED)
+		expect(result.mismatch).toBe(nil)
+		expect(result.carryEdits > 0).toBe(true)
+	end)
+
+	it("matches a full build through scripted edits when transformed tokens hold line feeds", function()
+		const result = replay(VisibleSpaces.lexer(VisibleSpaces.WHOLE_TOKENS), SCRIPTED)
+		expect(result.mismatch).toBe(nil)
+		expect(result.carryEdits > 0).toBe(true)
+	end)
+
+	it("matches a full build through random edits when spans are reported", function()
+		for _, options in { VisibleSpaces.DOT, VisibleSpaces.WHOLE_TOKENS } do
+			const result = replay(VisibleSpaces.lexer(options), RANDOM)
+			expect(result.mismatch).toBe(nil)
+			expect(result.carryEdits > 0).toBe(true)
+		end
+	end)
+
+	it("carries a long unchanged tail over after an edit near the top", function()
+		const lexer = VisibleSpaces.lexer(VisibleSpaces.DOT)
+		const oldSource = SCRIPTED[1]
+		const newSource = string.gsub(oldSource, "player.DisplayName", "player.Name", 1)
+		const oldCount = select(2, string.gsub(oldSource, "\n", "")) + 1
+
+		-- The previous build reads every token, as the first populate does.
+		const navigator = lexer.navigator()
+		const firstTokens = RichText.resumeTokens(navigator, oldSource, false, nil, nil)
+		local firstCount = 0
+		for _ in firstTokens :: () -> (string?, string) do
+			firstCount += 1
+		end
+		expect(firstCount > 0).toBe(true)
+
+		const shift = RichText.lineShift(oldSource, newSource, oldCount) :: RichText.LineShift
+		const tokens, startLine, carriedLine =
+			RichText.resumeTokens(navigator, newSource, true, shift.firstByte, oldCount)
+		expect(startLine <= 4).toBe(true)
+		expect(carriedLine).never.toBe(nil)
+		const carried = carriedLine :: number
+		expect(carried > 4 and carried <= 8).toBe(true)
+
+		-- The rebuilt lines come through whole, with every space drawn, and
+		-- the line feed ending the last of them and everything after it are
+		-- left to the carried lines.
+		const pieces = {}
+		for _, content in tokens :: () -> (string?, string) do
+			table.insert(pieces, content)
+		end
+		const sourceLines = string.split(newSource, "\n")
+		const rebuilt = table.concat(sourceLines, "\n", startLine, carried - 1)
+		expect(table.concat(pieces)).toBe((string.gsub(rebuilt, " ", "·")))
+	end)
+
+	it("fails without spans, which shows the replay catches the bug", function()
+		const lexer = VisibleSpaces.lexer(VisibleSpaces.NO_SPANS)
+		expect(replay(lexer, SCRIPTED).mismatch).never.toBe(nil)
+		expect(replay(lexer, RANDOM).mismatch).never.toBe(nil)
+	end)
+
+	it("matches a full build without spans when the glyph keeps every token's length", function()
+		for _, sources in { SCRIPTED, RANDOM } do
+			const result = replay(VisibleSpaces.lexer(VisibleSpaces.ONE_BYTE), sources)
+			expect(result.mismatch).toBe(nil)
+			expect(result.carryEdits > 0).toBe(true)
+		end
+	end)
+
+	it("keeps the default lexer matching a full build", function()
+		for _, sources in { SCRIPTED, RANDOM } do
+			const result = replay(Highlighter.defaultLexer, sources)
+			expect(result.mismatch).toBe(nil)
+			expect(result.carryEdits > 0).toBe(true)
+		end
+	end)
+
+	it("delivers the same tokens whether or not a span equal to the length is reported", function()
+		const plain = VisibleSpaces.lexer(VisibleSpaces.ONE_BYTE).navigator()
+		const spanned = VisibleSpaces.lexer(VisibleSpaces.ONE_BYTE_SPANS).navigator()
+		local previous = ""
+		for step, source in SCRIPTED do
+			const previousCount = select(2, string.gsub(previous, "\n", "")) + 1
+			const shift = if previous ~= "" then RichText.lineShift(previous, source, previousCount) else nil
+			const carryFrom = if shift ~= nil then shift.firstByte else nil
+			const streams = {}
+			for _, navigator in { plain, spanned } do
+				const tokens, startLine, carriedLine =
+					RichText.resumeTokens(navigator, source, step > 1, carryFrom, nil)
+				const pieces = { `{startLine}:{carriedLine}` }
+				for kind, content in tokens :: () -> (string?, string) do
+					table.insert(pieces, `{kind}:{content}`)
+				end
+				table.insert(streams, table.concat(pieces, "|"))
+			end
+			expect(streams[2]).toBe(streams[1])
+			previous = source
+		end
+	end)
+end)
+
 describe("lineShift", function()
 	const RichText = require(Packages:WaitForChild("Highlighter"):WaitForChild("richtext"))
 

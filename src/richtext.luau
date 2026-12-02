@@ -58,9 +58,12 @@ export type BuildLinesOptions = {
 	-- An optional token iterator that stands in for scanning src, following
 	-- the same contract as the lexer's scan iterator. Label population feeds
 	-- one backed by its navigator cache so an edit skips rescanning tokens
-	-- the edit left untouched. The iterator must cover src exactly, from the
-	-- first byte of startLine when one is given, through the end of src or
-	-- through the end of the line before the first carried line.
+	-- the edit left untouched. The iterator must cover the lines of src
+	-- exactly, from the first byte of startLine when one is given, through
+	-- the end of src or through the end of the line before the first carried
+	-- line. Its contents may differ from the text of src, as with a lexer
+	-- that draws spaces as visible glyphs, so long as their line feeds are
+	-- the line feeds of src.
 	tokens: (() -> (string?, string))?,
 	-- The line number the first emitted line takes, defaulting to one.
 	-- Callers that skip rebuilding a clean prefix pass the first dirty line
@@ -143,6 +146,22 @@ const function countNewlines(text: string, first: number, last: number): number
 		newlineAt = string.find(text, "\n", newlineAt + 1, true)
 	end
 	return count
+end
+
+--[[
+	Finds the byte holding the count-th line feed of the text, or returns nil
+	when the text holds fewer line feeds than that.
+]]
+const function nthNewline(text: string, count: number): number?
+	local newlineAt = 0
+	for _ = 1, count do
+		const found = string.find(text, "\n", newlineAt + 1, true)
+		if found == nil then
+			return nil
+		end
+		newlineAt = found
+	end
+	return newlineAt
 end
 
 -- How many bytes back from the end of the reused bytes the line start
@@ -238,7 +257,10 @@ end
 	head of its first token trimmed to that line's first byte. Callers hand
 	both results to buildLines together, since the iterator only covers src
 	from the returned line on. A nil navigator yields a nil iterator, which
-	makes buildLines scan src itself from line one.
+	makes buildLines scan src itself from line one. The iterator tracks its
+	place in src through the spans the navigator reports, as the
+	TokenNavigator contract describes, and hands buildLines only each
+	token's kind and content.
 
 	When carryFromByte is given, the caller holds a previous build whose
 	lines from that byte's line on survived the edit unchanged, just moved.
@@ -301,24 +323,53 @@ function RichText.resumeTokens(
 	-- The first read comes back from the cache as a whole token, so any
 	-- head bytes belonging to already skipped lines trim off before the
 	-- consumer sees them, and the tail of the last delivered token trims
-	-- off when the iterator stops before the carried lines.
+	-- off when the iterator stops before the carried lines. Position counts
+	-- source bytes, which a token covers as many of as its span says. A
+	-- token whose span equals its content's length, as every token without
+	-- a span does, stands for the source one byte for one, so both cuts
+	-- count bytes of its content. A token whose span differs from its
+	-- content's length may hold text the source does not, like a glyph
+	-- drawn for a space, so counting its content's bytes would land in the
+	-- wrong place and could split a character. Its cuts land on line feeds
+	-- instead, which its content holds one for one with the source it
+	-- covers. buildFromByte is a line start, so the trimmed head ends in a
+	-- line feed, and lastByte sits right before one, so the cut tail starts
+	-- with one. Should a navigator break that rule, a content holding too
+	-- few line feeds for its head cut is dropped whole, and one holding too
+	-- few for its tail cut is kept whole, since its line feeds then run out
+	-- before they could reach a carried line.
 	local trimHead = navigator:SeekToByte(buildFromByte)
 	local position = buildFromByte
 	return function(): (string?, string)
 		if position > lastByte then
 			return nil, ""
 		end
-		local kind, content = navigator:Next()
+		local kind, content, reportedSpan = navigator:Next()
 		if kind == nil then
 			return nil, ""
 		end
+		local span = if reportedSpan ~= nil then reportedSpan else #content
+		const literal = span == #content
 		if trimHead > 0 then
-			content = string.sub(content, trimHead + 1)
+			if literal then
+				content = string.sub(content, trimHead + 1)
+			else
+				const headBreak = nthNewline(content, countNewlines(src, buildFromByte - trimHead, buildFromByte - 1))
+				content = if headBreak ~= nil then string.sub(content, headBreak + 1) else ""
+			end
+			span -= trimHead
 			trimHead = 0
 		end
-		const finish = position + #content - 1
+		const finish = position + span - 1
 		if finish > lastByte then
-			content = string.sub(content, 1, lastByte - position + 1)
+			if literal then
+				content = string.sub(content, 1, lastByte - position + 1)
+			else
+				const tailBreak = nthNewline(content, countNewlines(src, position, lastByte) + 1)
+				if tailBreak ~= nil then
+					content = string.sub(content, 1, tailBreak - 1)
+				end
+			end
 		end
 		position = finish + 1
 		return kind, content

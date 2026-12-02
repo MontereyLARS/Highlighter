@@ -8,7 +8,7 @@ Highlighter renders syntax highlighted Luau code in Roblox using RichText and a 
 
 ```toml
 [dependencies]
-Highlighter = "montereylars/highlighter@1.0.0"
+Highlighter = "montereylars/highlighter@1.1.0"
 ```
 
 ### Roblox model
@@ -70,6 +70,7 @@ Its scanning flow is documented in [docs/lexer.md](docs/lexer.md).
 Its `navigator` factory is what lets `highlight` reuse cached tokens across edits, so typing anywhere in a source only rescans and rebuilds the lines around the edit, while the lines after it carry over and move with their labels.
 A custom lexer without one still works and pays a full scan per update, and a navigator missing any part of the `TokenNavigator` contract is ignored the same way rather than crashing.
 `RejoinTail` is optional, and a navigator without it still reuses the tokens before each edit.
+A navigator whose token text differs from the source, such as a wrapper that draws spaces as visible glyphs, returns each token's span (how many source bytes it covers) as a third value from `Next`, so `highlight` can keep carrying lines over after edits. The rules spans follow are documented above `TokenNavigator` in `types.luau`.
 
 ### Types
 
@@ -115,7 +116,7 @@ type TokenNavigator = {
     SetSource: (self: TokenNavigator, sourceString: string) -> (),
     HotswapSource: (self: TokenNavigator, sourceString: string) -> number,
     SeekToByte: (self: TokenNavigator, position: number) -> number,
-    Next: (self: TokenNavigator) -> (string?, string),
+    Next: (self: TokenNavigator) -> (string?, string, number?),
     Destroy: (self: TokenNavigator) -> (),
     RejoinTail: ((self: TokenNavigator) -> number?)?,
 }
