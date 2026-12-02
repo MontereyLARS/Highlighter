@@ -109,11 +109,12 @@ const STATEMENT_KEYWORDS: { [string]: boolean } = {
 
 -- The keywords Luau's lexer emits as plain names, which its parser only
 -- promotes to keywords at the start of a statement whose primary expression
--- is the bare name alone. Anywhere else, as in {type} or continue = 1, they
--- are ordinary names. typeof follows the same rule outside type expressions,
--- even though the parser only reads it as a keyword inside them, because
--- Studio colors a bare typeof statement the same way as a bare type.
+-- is the bare name alone. Anywhere else, as in {type}, continue = 1, or the
+-- second word of const const, they are ordinary names. typeof is only ever a
+-- keyword inside a type expression, so outside one it always reads as the
+-- global function, even alone at the start of a statement.
 const CONTEXTUAL_KEYWORDS: { [string]: boolean } = {
+	["const"] = true,
 	["continue"] = true,
 	["export"] = true,
 	["type"] = true,

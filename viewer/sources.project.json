@@ -1,0 +1,12 @@
+{
+	"name": "sources",
+	"syncRules": [
+		{
+			"pattern": "**/*.luau",
+			"use": "text"
+		}
+	],
+	"tree": {
+		"$path": "presets"
+	}
+}

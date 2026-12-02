@@ -177,6 +177,17 @@ const function scanSource(
 	local typeofArmed = false
 	local aliasNamePending = false
 	local aliasAwaitEquals = false
+	-- Set when a type keyword's alias head is still incomplete, like the
+	-- first word of type type, where no equals sign follows yet. Luau's
+	-- parser still reads the next name as the alias name, so it takes the
+	-- identifier color without entering the type context. It only counts
+	-- while the type keyword is the latest significant lexeme.
+	local aliasNameNext = false
+	-- Whether the latest > closed a type's angle bracket list, like the one
+	-- ending keyof<Point>, rather than comparing. A closed list ends an
+	-- operand instead of demanding one, so a statement can start after it.
+	-- It only counts while that > is the latest significant lexeme.
+	local typeArgsClosed = false
 
 	-- Set while the scanner walks the name path of a function declaration,
 	-- which Luau's grammar defines as a name, any number of dotted names, and
@@ -184,6 +195,9 @@ const function scanSource(
 	-- survives names, dots, and that colon, and any other token ends it. A
 	-- colon inside the path is always a method colon, never an annotation.
 	local inFunctionName = false
+	-- Set along with inFunctionName when the declaration is a local or const
+	-- function, whose grammar takes a single name rather than a path.
+	local localFunctionName = false
 
 	-- Set from a local, const, or for keyword through the names that
 	-- statement declares, so builtin names it shadows, as in local print = 1,
@@ -547,14 +561,23 @@ const function scanSource(
 	end
 
 	--[[
-		Decides whether a contextual keyword, one of type, typeof, continue,
+		Decides whether the latest significant lexeme demands an operand or a
+		binding name next. A > that closed a type's angle bracket list is the
+		one operator in the set that can end an expression instead.
+	]]
+	const function expectsOperand(): boolean
+		return EXPECTS_OPERAND[previous1] ~= nil and not (typeArgsClosed and previous1 == ">")
+	end
+
+	--[[
+		Decides whether a contextual keyword, one of type, const, continue,
 		and export, reads as the keyword where the scanner stands. Luau's own
 		lexer emits these words as plain names, and its parser only promotes
 		one to a keyword at the start of a statement whose primary expression
 		is the bare name alone and is not the target of an assignment.
-		Everywhere else the word is an ordinary name, which for type and
-		typeof refers to the global function. The scanner mirrors that rule
-		with one significant token of context on each side.
+		Everywhere else the word is an ordinary name, which for type refers
+		to the global function. The scanner mirrors that rule with one
+		significant token of context on each side.
 	]]
 	const function readsAsContextualKeyword(): boolean
 		-- After an operator or keyword that demands an operand, the word sits
@@ -563,7 +586,7 @@ const function scanSource(
 		-- string piece that opened a hole, which is the only string lexeme
 		-- starting with a backtick or closing brace and ending with an open
 		-- brace.
-		if EXPECTS_OPERAND[previous1] ~= nil then
+		if expectsOperand() then
 			return false
 		end
 		if branchTakesValue and (previous1 == "then" or previous1 == "else") then
@@ -720,6 +743,8 @@ const function scanSource(
 	]]
 	const function scanIden()
 		typeofArmed = false
+		const takesAliasName = aliasNameNext and previous1 == "type"
+		aliasNameNext = false
 		const start = index
 		index += 1
 		while index <= size and IS_IDEN_CHAR[string.byte(source, index)] do
@@ -743,6 +768,15 @@ const function scanSource(
 
 		const keywordKind = keywords[text]
 		const builtinKind = builtins[text]
+
+		-- The name after an incomplete alias head is still the alias name, so
+		-- a word like the second type in type type takes the identifier color.
+		-- Reserved words cannot be names, so one there keeps classifying as a
+		-- keyword, which keeps a type typed above an existing local intact.
+		if takesAliasName and (keywordKind == nil or CONTEXTUAL_KEYWORDS[text] ~= nil) then
+			emit("iden", text)
+			return
+		end
 		-- self is only special as a value, so where a type expression
 		-- expects a word it is an ordinary name, like the label in
 		-- (self: T) -> ().
@@ -759,17 +793,17 @@ const function scanSource(
 				end
 			end
 			inFunctionName = text == "function"
+			localFunctionName = inFunctionName and (previous1 == "local" or previous1 == "const")
 			paramsNext = inFunctionName
-			inDeclaredNames = text == "local" or text == "const" or text == "for"
+			-- const is contextual, so its own branch below arms the names it
+			-- declares.
+			inDeclaredNames = text == "local" or text == "for"
 			-- The while and for loops open their blocks at do, and an if
 			-- opens one only as a statement, since an if-expression has no
 			-- end to close it.
 			local opensBlock = inFunctionName or text == "do" or text == "repeat"
 			if text == "if" then
-				if
-					EXPECTS_OPERAND[previous1] ~= nil
-					or (branchTakesValue and (previous1 == "then" or previous1 == "else"))
-				then
+				if expectsOperand() or (branchTakesValue and (previous1 == "then" or previous1 == "else")) then
 					ifExprCount += 1
 				else
 					opensBlock = true
@@ -810,9 +844,10 @@ const function scanSource(
 
 		-- Inside a live type expression, typeof opens a type query and the
 		-- other contextual keywords are ordinary type words, like a table
-		-- type field name. Elsewhere a contextual keyword is the keyword only
-		-- where the statement rule says so, and otherwise it falls through to
-		-- classify like any other name.
+		-- type field name. Elsewhere typeof is always the global function,
+		-- and the other contextual keywords are keywords only where the
+		-- statement rule says so. Otherwise they fall through to classify
+		-- like any other name.
 		if keywordKind ~= nil then
 			if typeMode and typeofDepth == nil and text == "typeof" then
 				emit("keyword", text)
@@ -824,11 +859,23 @@ const function scanSource(
 				if typeMode and typeofDepth == nil then
 					exitTypeMode()
 				end
-				if readsAsContextualKeyword() then
-					if text == "type" and isAliasHead() then
-						aliasNamePending = true
+				if text ~= "typeof" and readsAsContextualKeyword() then
+					if text == "type" then
+						if isAliasHead() then
+							aliasNamePending = true
+						else
+							aliasNameNext = true
+						end
 					end
-					inDeclaredNames = false
+					-- A const declaration names its bindings next, like local,
+					-- and starts a fresh statement the way the reserved
+					-- statement keywords do.
+					inDeclaredNames = text == "const"
+					if STATEMENT_KEYWORDS[text] ~= nil then
+						inFunctionName = false
+						paramsNext = false
+						ifExprCount = 0
+					end
 					emit("keyword", text)
 					return
 				end
@@ -883,6 +930,16 @@ const function scanSource(
 		end
 		if paramDepth == depth and not typeMode and (previous1 == "(" or previous1 == ",") then
 			emit("iden", text)
+			return
+		end
+
+		-- A local or const function declares exactly one name, which takes
+		-- the function name color whatever follows it, even a dot, since Luau
+		-- reads no path there. Anything a dot or colon chains onto that name,
+		-- like floor in local function math.floor(), is not a name the
+		-- declaration can introduce, so it stays a plain identifier.
+		if inFunctionName and localFunctionName then
+			emit(if previous1 == "function" then "functionName" else "iden", text)
 			return
 		end
 
@@ -1273,7 +1330,8 @@ const function scanSource(
 			end
 			continues = true
 		elseif operator == ">" then
-			if typeMode and typeAngle > 0 then
+			typeArgsClosed = typeMode and typeAngle > 0
+			if typeArgsClosed then
 				if typeAngle == genericParamAngle then
 					genericParamAngle = nil
 				end
@@ -1437,6 +1495,8 @@ const function scanSource(
 			snapRestartable = not typeMode
 				and holeStack[1] == nil
 				and not aliasNamePending
+				and not (aliasNameNext and previous1 == "type")
+				and not (typeArgsClosed and previous1 == ">")
 				and not typeofArmed
 				and not inFunctionName
 				and not inDeclaredNames

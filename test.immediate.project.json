@@ -3,6 +3,13 @@
 	"tree": {
 		"$className": "DataModel",
 
+		"Players": {
+			"$className": "Players",
+			"$properties": {
+				"CharacterAutoLoads": false
+			}
+		},
+
 		"Workspace": {
 			"$className": "Workspace",
 			"$properties": {
@@ -27,6 +34,10 @@
 
 			"TestProject": {
 				"$path": "tests"
+			},
+
+			"ScriptViewer": {
+				"$path": "viewer"
 			}
 		},
 
@@ -35,6 +46,18 @@
 
 			"run-tests": {
 				"$path": "scripts/run-tests.server.luau"
+			}
+		},
+
+		"StarterPlayer": {
+			"$className": "StarterPlayer",
+
+			"StarterPlayerScripts": {
+				"$className": "StarterPlayerScripts",
+
+				"open-viewer": {
+					"$path": "scripts/open-viewer.client.luau"
+				}
 			}
 		}
 	}

@@ -1,0 +1,1 @@
+pcall(print, math, debug)
